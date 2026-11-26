@@ -274,3 +274,5 @@ export async function deleteDocument(
   if (error) throw new Error("NOT_AUTHORISED");
   return data === true;
 }
+
+export * from "@/lib/rag-ingest.server";

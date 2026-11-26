@@ -4,8 +4,22 @@ import { ErrorState, LoadingState } from "./feedback";
 import type { AccessMembership, UserAccess } from "@/lib/access";
 import type { AppRole } from "@/lib/navigation";
 
-export function AreaLayout({ role, access, membership }: { role: AppRole; access: UserAccess; membership: AccessMembership | null }) {
-  return <ApplicationShell role={role} access={access} membership={membership}><Outlet /></ApplicationShell>;
+export function AreaLayout({
+  role,
+  access,
+  membership,
+  headerActions,
+}: {
+  role: AppRole;
+  access: UserAccess;
+  membership: AccessMembership | null;
+  headerActions?: React.ReactNode | undefined;
+}) {
+  return (
+    <ApplicationShell role={role} access={access} membership={membership} headerActions={headerActions}>
+      <Outlet />
+    </ApplicationShell>
+  );
 }
 
 export function AreaPending() {

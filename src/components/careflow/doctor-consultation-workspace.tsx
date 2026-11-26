@@ -47,6 +47,7 @@ import {
   formatMealTimingLabel,
 } from "@/lib/clinical";
 import { PrescriptionPreviewDialog } from "./prescription-preview-dialog";
+import { DoctorAiAssistant, type PrescriptionDraftItem } from "./doctor-ai-assistant";
 import { toast } from "sonner";
 
 interface DoctorConsultationWorkspaceProps {
@@ -88,6 +89,34 @@ export function DoctorConsultationWorkspace({
 
   // Preview prescription dialog state
   const [previewOpen, setPreviewOpen] = React.useState(false);
+
+  // Doctor Clinical AI Assistant Drawer state (Sub-Stage 4.2)
+  const [aiAssistantOpen, setAiAssistantOpen] = React.useState(false);
+
+  // HITL Insertion Handlers: local form state mutations only, never direct DB/server writes
+  const handleInsertClinicalNotes = React.useCallback((draftText: string) => {
+    setClinicalNotes((prev) =>
+      prev.trim() ? `${prev.trim()}\n\n${draftText.trim()}` : draftText.trim()
+    );
+    toast.success("Inserted AI draft into clinical notes — review before saving");
+  }, []);
+
+  const handleApplyPrescriptionDraft = React.useCallback(
+    (items: PrescriptionDraftItem[]) => {
+      const newItems: MedicationItem[] = items.map((item) => ({
+        name: item.medicationName,
+        medicine_name: item.medicationName,
+        dosage: item.dosage || undefined,
+        frequency: item.frequency || "1-0-1",
+        meal_timing: item.mealTiming || "AFTER_MEAL",
+        duration: item.duration || undefined,
+        instructions: item.instructions || undefined,
+      }));
+      setMedications((prev) => [...prev, ...newItems]);
+      toast.success("Applied AI prescription draft — verify dosages before saving");
+    },
+    []
+  );
 
   // Initialize state from existing context when loaded
   const hasInitialized = React.useRef(false);
@@ -295,6 +324,17 @@ export function DoctorConsultationWorkspace({
         </div>
 
         <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setAiAssistantOpen(true)}
+            className="gap-1.5 border-primary/30 text-primary hover:bg-primary/10"
+          >
+            <Sparkles className="h-4 w-4" />
+            Clinical AI Co-Pilot
+          </Button>
+
           {previewPrescription && (
             <Button
               type="button"
@@ -748,6 +788,18 @@ export function DoctorConsultationWorkspace({
           prescription={previewPrescription}
         />
       )}
+
+      {/* Doctor Clinical AI Assistant Drawer (Sub-Stage 4.2) */}
+      <DoctorAiAssistant
+        clinicId={clinicId}
+        patientId={patient.id}
+        patientName={`${patient.first_name} ${patient.last_name || ""}`.trim()}
+        patientNumber={patient.patient_number}
+        open={aiAssistantOpen}
+        onOpenChange={setAiAssistantOpen}
+        onInsertClinicalNotes={handleInsertClinicalNotes}
+        onApplyPrescriptionDraft={handleApplyPrescriptionDraft}
+      />
     </div>
   );
 }

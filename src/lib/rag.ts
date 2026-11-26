@@ -8,6 +8,26 @@ export const MAX_RESULTS = 10;
 export type KnowledgeDomain = "SHAREABLE" | "CONFIDENTIAL" | "CLINIC";
 export const KNOWLEDGE_DOMAINS: readonly KnowledgeDomain[] = ["SHAREABLE", "CONFIDENTIAL", "CLINIC"];
 
+export type ClinicalSourceType = "CONSULTATION" | "VITALS" | "PRESCRIPTION" | "KNOWLEDGE";
+
+export interface ClinicalCitation {
+  id: string;
+  sourceType: ClinicalSourceType;
+  label: string;
+  recordedAt?: string | undefined;
+  summary: string;
+  similarity?: number | undefined;
+  sourceKey?: string | undefined;
+}
+
+export interface PatientTimelineMetadata {
+  consultationsCount: number;
+  vitalsCount: number;
+  prescriptionsCount: number;
+  truncated: boolean;
+  contextChars: number;
+}
+
 export interface RagPassage {
   chunkId: string;
   documentId?: string | undefined;

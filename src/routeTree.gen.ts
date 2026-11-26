@@ -1682,8 +1682,8 @@ export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
   ._addFileTypes<FileRouteTypes>()
 
-import type { getRouter } from './router.tsx'
-import type { startInstance } from './start.ts'
+import type { getRouter } from '../../Projects/careflow-clinic-ai/src/router.tsx'
+import type { startInstance } from '../../Projects/careflow-clinic-ai/src/start.ts'
 declare module '@tanstack/react-start' {
   interface Register {
     ssr: true

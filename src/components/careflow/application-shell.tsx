@@ -125,11 +125,13 @@ export function ApplicationShell({
   role,
   access,
   membership,
+  headerActions,
   children,
 }: {
   role: AppRole;
   access: UserAccess;
   membership: AccessMembership | null;
+  headerActions?: ReactNode | undefined;
   children: ReactNode;
 }) {
   const pathname = useRouterState({ select: (state) => state.location.pathname });
@@ -180,6 +182,7 @@ export function ApplicationShell({
             </div>
           </div>
           <div className="flex items-center gap-2">
+            {headerActions}
             {workspaces.length > 1 && (
               <Select
                 value={currentKey}

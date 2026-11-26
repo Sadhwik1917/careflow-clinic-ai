@@ -166,7 +166,8 @@ describe("Staff Dashboard — Book Appointment Quick Action", () => {
     );
 
     const [headerBookBtn] = screen.getAllByRole("button", { name: /book appointment/i });
-    fireEvent.click(headerBookBtn);
+    expect(headerBookBtn).toBeDefined();
+    fireEvent.click(headerBookBtn!);
 
     await waitFor(() => {
       expect(screen.getByText("Schedule New Appointment")).toBeDefined();
@@ -194,7 +195,8 @@ describe("Staff Dashboard — Book Appointment Quick Action", () => {
     const bookButtons = screen.getAllByRole("button", { name: /book appointment/i });
     // Empty state button is the second one
     const emptyStateBookBtn = bookButtons[1];
-    fireEvent.click(emptyStateBookBtn);
+    expect(emptyStateBookBtn).toBeDefined();
+    fireEvent.click(emptyStateBookBtn!);
 
     await waitFor(() => {
       expect(screen.getByText("Schedule New Appointment")).toBeDefined();
@@ -209,7 +211,8 @@ describe("Staff Dashboard — Book Appointment Quick Action", () => {
     );
 
     const [headerBookBtn] = screen.getAllByRole("button", { name: /book appointment/i });
-    fireEvent.click(headerBookBtn);
+    expect(headerBookBtn).toBeDefined();
+    fireEvent.click(headerBookBtn!);
 
     await waitFor(() => {
       expect(screen.getByText("Schedule New Appointment")).toBeDefined();
@@ -234,7 +237,8 @@ describe("Staff Dashboard — Book Appointment Quick Action", () => {
 
     // Open booking modal
     const [headerBookBtn] = screen.getAllByRole("button", { name: /book appointment/i });
-    fireEvent.click(headerBookBtn);
+    expect(headerBookBtn).toBeDefined();
+    fireEvent.click(headerBookBtn!);
 
     await waitFor(() => {
       expect(screen.getByText("Schedule New Appointment")).toBeDefined();
