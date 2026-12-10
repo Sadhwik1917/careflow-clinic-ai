@@ -16,6 +16,7 @@ import {
   patientFieldsSchema,
   registrationSchema,
   type Patient,
+  type PatientFilters,
 } from "@/lib/patients";
 import { toast } from "@/lib/toast";
 import {
@@ -56,7 +57,7 @@ let mockQueryData = {
 };
 
 vi.mock("@/lib/patient-queries", () => ({
-  staffPatientsQuery: (userId: string, clinicId: string, filters: any) => ({
+  staffPatientsQuery: (userId: string, clinicId: string, filters: PatientFilters) => ({
     queryKey: ["staff-patients", userId, clinicId, filters],
     queryFn: () => mockQueryData,
   }),
@@ -69,10 +70,10 @@ vi.mock("@tanstack/react-start", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@tanstack/react-start")>();
   return {
     ...actual,
-    useServerFn: (fn: any) => {
+    useServerFn: (fn: unknown) => {
       if (fn === registerStaffPatient) return mockRegisterFn;
       if (fn === updateStaffPatient) return mockUpdateFn;
-      return (args: any) => {
+      return (args: { data?: { patientId?: string } }) => {
         if (args?.data?.patientId) {
           return mockUpdateFn(args);
         }

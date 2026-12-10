@@ -209,7 +209,9 @@ function createPatientMockDb(options: FakeDbOptions = {}) {
     };
 
     // For count operations (capacity checks)
-    chain["then"] = (resolve: (val: any) => void) => {
+    chain["then"] = (
+      resolve: (val: { count: number; data: unknown[]; error: null }) => void
+    ) => {
       if (table === "appointments") {
         countCallIndex++;
         let count = options.bookedCount ?? 0;
@@ -447,6 +449,15 @@ describe("Patient Appointment Creation — Slot Capacity & Conflict Enforcement 
       clinic_id: clinicId,
       user_id: userId,
     });
+  });
+
+  it("fails closed in readDoctorAvailability when clinic is not operational before querying bookings", async () => {
+    const { db, calls } = createPatientMockDb({ operational: false });
+
+    await expect(
+      readDoctorAvailability(db, clinicId, doctorId, "2026-11-10")
+    ).rejects.toThrow("Clinic is not currently operational.");
+    expect(calls.filter(([name]) => name.startsWith("appointments."))).toHaveLength(0);
   });
 });
 

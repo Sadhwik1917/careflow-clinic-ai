@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Printer, Download, Pill, Calendar, Heart, ShieldCheck, Stethoscope } from "lucide-react";
+import { Printer, Download, Pill, Calendar, Heart, ShieldCheck, Stethoscope, Mail, Phone } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -9,33 +9,81 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
-import type { PrescriptionWithDetails } from "@/lib/clinical";
+import type { PrescriptionWithDetails, ClinicBranding } from "@/lib/clinical";
 import { formatFrequencyLabel, formatMealTimingLabel } from "@/lib/clinical";
 
 interface PrescriptionPreviewDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   prescription: PrescriptionWithDetails | null;
+  clinic?: ClinicBranding | null;
   clinicName?: string;
   clinicAddress?: string;
   clinicPhone?: string;
+  clinicEmail?: string;
+  clinicLogoUrl?: string;
 }
 
 export function PrescriptionPreviewDialog({
   open,
   onOpenChange,
   prescription,
-  clinicName = "CareFlow Medical Center",
-  clinicAddress = "CareFlow Health Suite, Medical District",
-  clinicPhone,
+  clinic: propsClinic,
+  clinicName: propsClinicName,
+  clinicAddress: propsClinicAddress,
+  clinicPhone: propsClinicPhone,
+  clinicEmail: propsClinicEmail,
+  clinicLogoUrl: propsClinicLogoUrl,
 }: PrescriptionPreviewDialogProps) {
+  const [logoError, setLogoError] = React.useState(false);
+
+  // Clinic branding resolution: prioritize prescription-associated clinic, then direct props
+  const clinic = prescription?.clinic ?? propsClinic;
+
+  const clinicDisplayName = (
+    clinic?.display_name?.trim() ||
+    clinic?.name?.trim() ||
+    propsClinicName?.trim() ||
+    ""
+  );
+
+  const rawLogoUrl = clinic?.logo_url?.trim() || propsClinicLogoUrl?.trim() || null;
+  const logoUrl = logoError ? null : rawLogoUrl;
+
+  // Reset logo error when the logo URL changes
+  React.useEffect(() => {
+    setLogoError(false);
+  }, [rawLogoUrl]);
+
+  // Format clinic address cleanly without empty parts or duplicate city/state
+  const formattedAddress = React.useMemo(() => {
+    if (clinic) {
+      const parts: string[] = [];
+      if (clinic.address?.trim()) {
+        parts.push(clinic.address.trim());
+      }
+      if (clinic.city?.trim() && !clinic.address?.toLowerCase().includes(clinic.city.trim().toLowerCase())) {
+        parts.push(clinic.city.trim());
+      }
+      const stateZip = [clinic.state?.trim(), clinic.postal_code?.trim()].filter(Boolean).join(" ");
+      if (stateZip && !clinic.address?.toLowerCase().includes(stateZip.toLowerCase())) {
+        parts.push(stateZip);
+      }
+      if (parts.length > 0) return parts.join(", ");
+    }
+    return propsClinicAddress?.trim() || null;
+  }, [clinic, propsClinicAddress]);
+
   if (!prescription) return null;
+
+  const phone = clinic?.phone?.trim() || propsClinicPhone?.trim() || null;
+  const email = clinic?.email?.trim() || propsClinicEmail?.trim() || null;
 
   const doctorName = prescription.doctor?.display_name || "Doctor";
   const specialization = prescription.doctor?.specialization || "General Practitioner";
   const patient = prescription.patient;
   const consultation = prescription.consultation;
-  const vitals = consultation?.vitals;
+  const vitals = consultation?.vitals ?? prescription.vitals;
 
   const handlePrint = () => {
     window.print();
@@ -60,20 +108,51 @@ export function PrescriptionPreviewDialog({
         </DialogHeader>
 
         {/* Prescription Paper Container */}
-        <div id="printable-prescription" className="bg-card border rounded-lg p-6 sm:p-8 space-y-6 text-card-foreground print:border-none print:p-0">
+        <div id="printable-prescription" className="bg-card border rounded-lg p-6 sm:p-8 space-y-6 text-card-foreground print:border-none print:p-0 print:bg-white print:text-black">
           {/* Clinic Header */}
-          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b pb-5">
-            <div>
-              <h2 className="text-2xl font-bold tracking-tight text-primary flex items-center gap-2">
-                <Stethoscope className="h-6 w-6 text-primary" />
-                {clinicName}
-              </h2>
-              <p className="text-xs text-muted-foreground mt-1 max-w-sm">
-                {clinicAddress}
-                {clinicPhone && ` • Tel: ${clinicPhone}`}
-              </p>
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-6 border-b pb-5">
+            <div className="flex items-start gap-4 max-w-md min-w-0">
+              {logoUrl ? (
+                <img
+                  src={logoUrl}
+                  alt={`${clinicDisplayName || "Clinic"} Logo`}
+                  onError={() => setLogoError(true)}
+                  className="h-12 w-auto max-w-[130px] max-h-14 object-contain rounded shrink-0 print:max-h-12"
+                />
+              ) : (
+                <div className="p-2.5 rounded-lg bg-primary/10 text-primary shrink-0">
+                  <Stethoscope className="h-6 w-6 text-primary" />
+                </div>
+              )}
+              <div className="space-y-1 min-w-0">
+                <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-primary break-words">
+                  {clinicDisplayName || "Medical Clinic"}
+                </h2>
+                {formattedAddress && (
+                  <p className="text-xs text-muted-foreground leading-relaxed break-words">
+                    {formattedAddress}
+                  </p>
+                )}
+                {(phone || email) && (
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground pt-0.5">
+                    {phone && (
+                      <span className="inline-flex items-center gap-1">
+                        <Phone className="h-3 w-3 shrink-0 text-muted-foreground/80" />
+                        <span>{phone}</span>
+                      </span>
+                    )}
+                    {phone && email && <span className="text-muted-foreground/40">•</span>}
+                    {email && (
+                      <span className="inline-flex items-center gap-1">
+                        <Mail className="h-3 w-3 shrink-0 text-muted-foreground/80" />
+                        <span>{email}</span>
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
-            <div className="text-left sm:text-right">
+            <div className="text-left sm:text-right shrink-0">
               <p className="font-bold text-base text-foreground">{doctorName}</p>
               <p className="text-xs font-medium text-muted-foreground">{specialization}</p>
               {prescription.doctor?.department && (
@@ -212,7 +291,7 @@ export function PrescriptionPreviewDialog({
                         <td className="py-2.5 px-3 font-semibold text-muted-foreground">{idx + 1}</td>
                         <td className="py-2.5 px-3">
                           <span className="font-bold text-foreground text-sm block">
-                            {(med as any).medicine_name || (med as any).medication_name || "Medicine"}
+                            {(med as { medicine_name?: string; medication_name?: string }).medicine_name || (med as { medicine_name?: string; medication_name?: string }).medication_name || "Medicine"}
                           </span>
                           {med.dosage && (
                             <span className="text-xs text-muted-foreground font-mono">{med.dosage}</span>
@@ -224,9 +303,9 @@ export function PrescriptionPreviewDialog({
                           </Badge>
                         </td>
                         <td className="py-2.5 px-3 font-medium">
-                          {(med as any).meal_timing ? (
+                          {(med as { meal_timing?: string | null }).meal_timing ? (
                             <Badge variant="secondary" className="text-[10px]">
-                              {formatMealTimingLabel((med as any).meal_timing)}
+                              {formatMealTimingLabel((med as { meal_timing?: string | null }).meal_timing)}
                             </Badge>
                           ) : (
                             "—"

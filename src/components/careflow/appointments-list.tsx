@@ -138,7 +138,7 @@ export function AppointmentsList({
     appointmentsQuery(userId, clinicId, {
       date: dateFilter,
       doctor_id: doctorFilter,
-      status: statusFilter as any,
+      status: statusFilter as unknown as never,
       search: searchTerm,
       page: 0,
     })
@@ -427,7 +427,7 @@ export function AppointmentsList({
           {isClinicClosedOnSelectedDate ? (
             <DoorClosed className="size-5 text-destructive" />
           ) : (
-            <DoorOpen className="size-5 text-success" />
+            <DoorOpen className="size-5 text-success-foreground" />
           )}
           <div>
             <span className="font-semibold">

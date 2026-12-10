@@ -42,11 +42,11 @@ const prescriptionId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const vitalsId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 
 function createMockMedicalHistoryDb(options: {
-  patientRecords?: any[];
-  consultations?: any[];
-  vitals?: any[];
-  prescriptions?: any[];
-  prescriptionItems?: any[];
+  patientRecords?: Array<{ id: string; clinic_id: string; [key: string]: unknown }>;
+  consultations?: Array<{ id: string; patient_id: string; clinic_id: string; [key: string]: unknown }>;
+  vitals?: Array<{ id: string; patient_id: string; clinic_id: string; [key: string]: unknown }>;
+  prescriptions?: Array<{ id: string; patient_id: string; clinic_id: string; [key: string]: unknown }>;
+  prescriptionItems?: Array<{ id: string; prescription_id: string; [key: string]: unknown }>;
 } = {}) {
   const calls: [string, unknown[]][] = [];
 
@@ -219,7 +219,7 @@ function createMockMedicalHistoryDb(options: {
     },
   ];
 
-  const db: any = {
+  const db: Record<string, unknown> = {
     calls,
     from: vi.fn((table: string) => {
       calls.push([`from.${table}`, []]);
@@ -228,14 +228,14 @@ function createMockMedicalHistoryDb(options: {
         return {
           select: vi.fn(() => ({
             eq: vi.fn((field: string, val: string) => {
-              const res: any = {
+              const res: Record<string, unknown> = {
                 eq: vi.fn((f2: string, v2: string) => {
                   const filtered = (options.patientRecords ?? defaultPatients).filter(
                     (p) => p[field] === val && p[f2] === v2
                   );
                   return Promise.resolve({ data: filtered, error: null });
                 }),
-                then: (resolve: any) => {
+                then: (resolve: (val: unknown) => unknown) => {
                   const filtered = (options.patientRecords ?? defaultPatients).filter(
                     (p) => p[field] === val
                   );
@@ -254,16 +254,16 @@ function createMockMedicalHistoryDb(options: {
             in: vi.fn((field: string, ids: string[]) => ({
               eq: vi.fn((f2: string, v2: string) => ({
                 order: vi.fn(() => {
-                  const chain: any = {
+                  const chain: Record<string, unknown> = {
                     eq: vi.fn((f3: string, v3: string) => {
                       const filtered = (options.consultations ?? defaultConsultations).filter(
-                        (c) => ids.includes(c[field]) && c[f2] === v2 && c[f3] === v3
+                        (c) => ids.includes(String(c[field])) && c[f2] === v2 && c[f3] === v3
                       );
                       return Promise.resolve({ data: filtered, error: null });
                     }),
-                    then: (resolve: any) => {
+                    then: (resolve: (val: unknown) => unknown) => {
                       const filtered = (options.consultations ?? defaultConsultations).filter(
-                        (c) => ids.includes(c[field]) && c[f2] === v2
+                        (c) => ids.includes(String(c[field])) && c[f2] === v2
                       );
                       return resolve({ data: filtered, error: null });
                     },
@@ -281,16 +281,16 @@ function createMockMedicalHistoryDb(options: {
           select: vi.fn(() => ({
             in: vi.fn((field: string, ids: string[]) => ({
               order: vi.fn(() => {
-                const chain: any = {
+                const chain: Record<string, unknown> = {
                   eq: vi.fn((f2: string, v2: string) => {
                     const filtered = (options.vitals ?? defaultVitals).filter(
-                      (v) => ids.includes(v[field]) && v[f2] === v2
+                      (v) => ids.includes(String(v[field])) && v[f2] === v2
                     );
                     return Promise.resolve({ data: filtered, error: null });
                   }),
-                  then: (resolve: any) => {
+                  then: (resolve: (val: unknown) => unknown) => {
                     const filtered = (options.vitals ?? defaultVitals).filter((v) =>
-                      ids.includes(v[field])
+                      ids.includes(String(v[field]))
                     );
                     return resolve({ data: filtered, error: null });
                   },
@@ -308,16 +308,16 @@ function createMockMedicalHistoryDb(options: {
             in: vi.fn((field: string, ids: string[]) => ({
               eq: vi.fn((f2: string, v2: string) => ({
                 order: vi.fn(() => {
-                  const chain: any = {
+                  const chain: Record<string, unknown> = {
                     eq: vi.fn((f3: string, v3: string) => {
                       const filtered = (options.prescriptions ?? defaultPrescriptions).filter(
-                        (p) => ids.includes(p[field]) && p[f2] === v2 && p[f3] === v3
+                        (p) => ids.includes(String(p[field])) && p[f2] === v2 && p[f3] === v3
                       );
                       return Promise.resolve({ data: filtered, error: null });
                     }),
-                    then: (resolve: any) => {
+                    then: (resolve: (val: unknown) => unknown) => {
                       const filtered = (options.prescriptions ?? defaultPrescriptions).filter(
-                        (p) => ids.includes(p[field]) && p[f2] === v2
+                        (p) => ids.includes(String(p[field])) && p[f2] === v2
                       );
                       return resolve({ data: filtered, error: null });
                     },
@@ -335,7 +335,7 @@ function createMockMedicalHistoryDb(options: {
           select: vi.fn(() => ({
             in: vi.fn((field: string, ids: string[]) => {
               const filtered = (options.prescriptionItems ?? defaultItems).filter((item) =>
-                ids.includes(item[field])
+                ids.includes(String(item[field]))
               );
               return Promise.resolve({ data: filtered, error: null });
             }),
@@ -360,7 +360,7 @@ function createMockMedicalHistoryDb(options: {
     }),
   };
 
-  return db;
+  return db as unknown as Parameters<typeof getPatientMedicalHistory>[0] & { calls: Array<[string, unknown]> };
 }
 
 describe("Patient Medical History Server Function & Authorization", () => {

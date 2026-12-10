@@ -437,7 +437,7 @@ export const setDoctorDailyAvailabilityFn = createServerFn({ method: "POST" })
       .extend({
         doctorProfileId: z.string().uuid(),
         date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-        status: z.enum(["AVAILABLE", "BUSY"]),
+        status: z.enum(["AVAILABLE", "BUSY", "AWAY"]),
       })
       .strict()
       .parse(i)

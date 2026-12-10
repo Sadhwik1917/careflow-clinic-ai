@@ -29,6 +29,7 @@ import { AppointmentForm } from "@/components/careflow/appointment-form";
 import { PageTitle } from "@/components/careflow/page-title";
 import { StatisticsCard } from "@/components/careflow/statistics-card";
 import { StatusBadge, EmptyState, LoadingState } from "@/components/careflow/feedback";
+import { LivePresenceWidget } from "@/components/careflow/live-presence-widget";
 import {
   appointmentsQuery,
   queueEntriesQuery,
@@ -117,6 +118,9 @@ export function ReceptionistDashboardView({ userId, clinicId }: ReceptionistDash
           </div>
         }
       />
+
+      {/* Compact Live Attendance & Presence Time Widget (read-only; status changed via profile menu) */}
+      <LivePresenceWidget userId={userId} clinicId={clinicId} />
 
       {/* Overview Statistics Cards */}
       <section aria-label="Front-desk statistics" className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">

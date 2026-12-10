@@ -4,9 +4,9 @@ import {
   APPOINTMENTS_PAGE_SIZE,
   DOCTOR_SLOT_CAPACITY,
   calculateDoctorSlots,
+  clinicLocalToUtc,
   findAlternativeSlots,
   formatSlotLabel12h,
-  formatTime12h,
   getClinicDayUtcRange,
   getClinicLocalDate,
   isValidQueueTransition,
@@ -166,7 +166,7 @@ export async function readAppointments(
 
   // Attach doctor display names
   const nameMap = await readDoctorNameMap(db, clinicId);
-  const rows: AppointmentWithDetails[] = (data ?? []).map((row: any) => {
+  const rows: AppointmentWithDetails[] = ((data ?? []) as unknown as AppointmentWithDetails[]).map((row) => {
     const doctorObj = row.doctor
       ? {
           ...row.doctor,
@@ -221,7 +221,7 @@ export async function readAppointment(
   if (error) throw new Error("Appointment couldn't load.");
   if (!data) return null;
 
-  const row = data as any;
+  const row = data as unknown as AppointmentWithDetails;
   const nameMap = await readDoctorNameMap(db, clinicId);
   return {
     ...row,
@@ -251,10 +251,10 @@ export async function readDoctorAvailability(
   availableCount: number;
   totalCount: number;
   clinicIsOpen: boolean;
-  doctorAvailability: "AVAILABLE" | "BUSY";
+  doctorAvailability: "AVAILABLE" | "BUSY" | "AWAY";
   isLeave: boolean;
 }> {
-  const [{ timezone, working_hours }, { data: doctor, error: docError }] = await Promise.all([
+  const [{ timezone, working_hours }, { data: doctor, error: docError }, opRes] = await Promise.all([
     getClinicMetadata(db, clinicId),
     db
       .from("doctor_profiles")
@@ -262,7 +262,12 @@ export async function readDoctorAvailability(
       .eq("clinic_id", clinicId)
       .eq("id", doctorProfileId)
       .maybeSingle(),
+    db.rpc("clinic_is_operational", { p_clinic: clinicId }),
   ]);
+
+  if (opRes.error || opRes.data !== true) {
+    throw denied("Clinic is not currently operational.");
+  }
 
   if (docError || !doctor) {
     throw new Error("Doctor not found.");
@@ -271,7 +276,10 @@ export async function readDoctorAvailability(
   const nameMap = await readDoctorNameMap(db, clinicId);
   const displayName = nameMap.get(doctor.user_id) ?? null;
 
-  // Read all active appointments for this doctor on that clinic-local date
+  // Read all active appointment slot counts (no patient PII) for this doctor on that clinic-local date.
+  // Patient RLS restricts appointments SELECT to the patient's own bookings, so slot capacity
+  // computation reads only scheduled timestamps/statuses after caller membership and operational status
+  // are verified via the caller's RLS client above.
   const { start, end } = getClinicDayUtcRange(dateStr, timezone);
   let privilegedDb: Client = db;
   if (process.env["NODE_ENV"] !== "test" && process.env["SUPABASE_SERVICE_ROLE_KEY"] && process.env["SUPABASE_URL"]) {
@@ -304,10 +312,13 @@ export async function readDoctorAvailability(
 
   const clinicIsOpen = !(working_hours.closed_dates ?? []).includes(dateStr);
   const dailyOverrides = avail.daily_overrides ?? {};
-  const isBusyOverride = dailyOverrides[dateStr] === "BUSY";
+  const currentOverride = dailyOverrides[dateStr];
   const leaves = avail.leaves ?? [];
   const isLeave = leaves.some((l) => l.date === dateStr && l.status === "APPROVED");
-  const doctorAvailability = isBusyOverride || isLeave ? "BUSY" : "AVAILABLE";
+  // Approved leave takes precedence over daily availability
+  const doctorAvailability: "AVAILABLE" | "BUSY" | "AWAY" = isLeave
+    ? "BUSY"
+    : (currentOverride === "BUSY" || currentOverride === "AWAY" ? currentOverride : "AVAILABLE");
 
   // Compute selectable slots (omits past slots, break slots, and full slots)
   const slots = calculateDoctorSlots(
@@ -339,6 +350,77 @@ export async function readDoctorAvailability(
     doctorAvailability,
     isLeave,
   };
+}
+
+function parseClinicClockMinutes(timeStr?: string | null): number | null {
+  if (!timeStr) return null;
+  const match = /^(\d{1,2}):(\d{2})$/.exec(timeStr.trim());
+  if (!match) return null;
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  if (!Number.isInteger(hour) || !Number.isInteger(minute) || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+    return null;
+  }
+  return hour * 60 + minute;
+}
+
+function advanceCalendarDate(dateStr: string): string {
+  const [year, month, day] = dateStr.split("-").map(Number);
+  if (!year || !month || !day) return dateStr;
+  return new Date(Date.UTC(year, month - 1, day + 1)).toISOString().slice(0, 10);
+}
+
+/**
+ * Rejects any appointment interval [scheduledStart, scheduledEnd) overlapping the clinic's
+ * configured break window in the clinic's local timezone.
+ */
+function assertOutsideClinicBreak(
+  scheduledStart: string,
+  scheduledEnd: string,
+  timeZone: string,
+  workingHours: ClinicWorkingHoursConfig
+): void {
+  if (!workingHours.break_enabled || !workingHours.break_start || !workingHours.break_end) {
+    return;
+  }
+
+  const breakStartMins = parseClinicClockMinutes(workingHours.break_start);
+  const breakEndMins = parseClinicClockMinutes(workingHours.break_end);
+  if (breakStartMins === null || breakEndMins === null || breakStartMins >= breakEndMins) {
+    return;
+  }
+
+  const reqStart = new Date(scheduledStart).getTime();
+  const reqEnd = new Date(scheduledEnd).getTime();
+  if (!Number.isFinite(reqStart) || !Number.isFinite(reqEnd) || reqStart >= reqEnd) {
+    return;
+  }
+
+  const startDateStr = getClinicLocalDate(new Date(reqStart), timeZone);
+  const endDateStr = getClinicLocalDate(new Date(reqEnd - 1), timeZone);
+
+  let currentDate = startDateStr;
+  for (let i = 0; i < 8; i++) {
+    const breakStartMs = clinicLocalToUtc(currentDate, workingHours.break_start, timeZone).getTime();
+    const breakEndMs = clinicLocalToUtc(currentDate, workingHours.break_end, timeZone).getTime();
+
+    if (
+      Number.isFinite(breakStartMs) &&
+      Number.isFinite(breakEndMs) &&
+      breakStartMs < breakEndMs &&
+      reqStart < breakEndMs &&
+      reqEnd > breakStartMs
+    ) {
+      throw new Error(
+        "Selected appointment time overlaps with the clinic break window. Please choose an available time slot."
+      );
+    }
+
+    if (currentDate >= endDateStr) break;
+    const nextDate = advanceCalendarDate(currentDate);
+    if (nextDate === currentDate) break;
+    currentDate = nextDate;
+  }
 }
 
 /**
@@ -376,8 +458,14 @@ export async function createAppointment(
 
   if (patError || !patient) throw new Error("Patient not found in this clinic.");
 
+  const reqStartDate = new Date(input.scheduled_start);
+  const reqEndDate = new Date(input.scheduled_end);
+  if (isNaN(reqStartDate.getTime()) || isNaN(reqEndDate.getTime()) || reqStartDate >= reqEndDate) {
+    throw new Error("Invalid appointment start and end times.");
+  }
+
   // Derive scheduled date in clinic timezone
-  const scheduledDate = getClinicLocalDate(new Date(input.scheduled_start), timezone);
+  const scheduledDate = getClinicLocalDate(reqStartDate, timezone);
 
   // 1. Verify Clinic is open on that date
   if ((working_hours.closed_dates ?? []).includes(scheduledDate)) {
@@ -389,10 +477,7 @@ export async function createAppointment(
     ? (doctor.availability as Record<string, unknown>)
     : {}) as DoctorAvailabilityConfig;
 
-  if (avail.daily_overrides?.[scheduledDate] === "BUSY") {
-    throw new Error("Doctor is marked busy on this date. Please select an available date or another doctor.");
-  }
-
+  // Approved leave takes precedence over daily availability
   const isApprovedLeave = (avail.leaves ?? []).some(
     (l) => l.date === scheduledDate && l.status === "APPROVED"
   );
@@ -400,25 +485,15 @@ export async function createAppointment(
     throw new Error("Doctor is on approved leave on this date. Please select an alternative date.");
   }
 
-  // 3. Verify Break Time
-  if (working_hours.break_enabled && working_hours.break_start && working_hours.break_end) {
-    const reqStart = new Date(input.scheduled_start).getTime();
-    const reqEnd = new Date(input.scheduled_end).getTime();
-    const [bSH, bSM] = working_hours.break_start.split(":").map(Number);
-    const [bEH, bEM] = working_hours.break_end.split(":").map(Number);
-    if (bSH !== undefined && bEH !== undefined) {
-      const breakStart = new Date(input.scheduled_start);
-      // Compare hours in local time
-      const slotLocalTime = formatTime12h(input.scheduled_start, timezone);
-      const breakStartLocal = formatTime12h(
-        new Date(Date.UTC(2026, 0, 1, bSH, bSM || 0)),
-        "UTC"
-      );
-      // Exact check
-      const bStartTime = new Date(input.scheduled_start);
-      bStartTime.setUTCHours(bSH, bSM || 0, 0, 0);
-    }
+  if (avail.daily_overrides?.[scheduledDate] === "BUSY") {
+    throw new Error("Doctor is marked busy on this date. Please select an available date or another doctor.");
   }
+  if (avail.daily_overrides?.[scheduledDate] === "AWAY") {
+    throw new Error("Doctor is marked away on this date. Please select an available date or another doctor.");
+  }
+
+  // 3. Verify Break Time
+  assertOutsideClinicBreak(input.scheduled_start, input.scheduled_end, timezone, working_hours);
 
   // 4. Backend Doctor-Specific Capacity Check (Authoritative Key: clinic_id + doctor_id + scheduled_start)
   // Scoped strictly to this doctor, clinic, and slot start time.
@@ -582,6 +657,9 @@ export async function createPatientAppointment(
     resolvedPatientId = patientRecord.id;
   }
 
+  // appointments_insert RLS restricts direct inserts to OWNER/STAFF; once caller profile,
+  // active clinic membership (via clinic_is_operational), and self-owned ACTIVE patient record
+  // are verified via caller RLS above, delegate booking validation + insert to service client.
   let privilegedDb: Client = db;
   if (process.env["NODE_ENV"] !== "test" && process.env["SUPABASE_SERVICE_ROLE_KEY"] && process.env["SUPABASE_URL"]) {
     try {
@@ -654,6 +732,9 @@ export async function rescheduleAppointment(
     throw new Error("Clinic is marked closed on this date. Appointments cannot be scheduled.");
   }
 
+  // 3. Verify clinic break window is respected when rescheduling
+  assertOutsideClinicBreak(newStart, newEnd, timezone, working_hours);
+
   // 3. Verify doctor status and availability
   if (appt.doctor_profile_id) {
     const { data: doctor, error: docError } = await db
@@ -674,15 +755,19 @@ export async function rescheduleAppointment(
       ? (doctor.availability as Record<string, unknown>)
       : {}) as DoctorAvailabilityConfig;
 
-    if (avail.daily_overrides?.[scheduledDate] === "BUSY") {
-      throw new Error("Doctor is marked busy on this date. Please select an available date or another doctor.");
-    }
-
+    // Approved leave takes precedence over daily availability
     const isApprovedLeave = (avail.leaves ?? []).some(
       (l) => l.date === scheduledDate && l.status === "APPROVED"
     );
     if (isApprovedLeave) {
       throw new Error("Doctor is on approved leave on this date. Please select an alternative date.");
+    }
+
+    if (avail.daily_overrides?.[scheduledDate] === "BUSY") {
+      throw new Error("Doctor is marked busy on this date. Please select an available date or another doctor.");
+    }
+    if (avail.daily_overrides?.[scheduledDate] === "AWAY") {
+      throw new Error("Doctor is marked away on this date. Please select an available date or another doctor.");
     }
 
     // Capacity check in the new slot for this doctor (excluding this appointment)
@@ -741,6 +826,62 @@ export async function rescheduleAppointment(
       ? "CONFIRMED"
       : appt.status;
 
+  // 7. Atomic PostgreSQL RPC (single transaction for schedule update + queue cancellation)
+  if (typeof (db as unknown as {
+      rpc: (fn: string, args: Record<string, unknown>) => Promise<{ data: unknown; error: { message?: string; code?: string } | null }>;
+    }).rpc === "function") {
+    try {
+      const { data: rpcData, error: rpcError } = await (db as unknown as {
+      rpc: (fn: string, args: Record<string, unknown>) => Promise<{ data: unknown; error: { message?: string; code?: string } | null }>;
+    }).rpc(
+        "reschedule_appointment_atomic",
+        {
+          p_clinic_id: clinicId,
+          p_appointment_id: appointmentId,
+          p_new_start: newStart,
+          p_new_end: newEnd,
+          p_resulting_status: resultingStatus,
+          p_updated_notes: updatedNotes,
+          p_reason: reason?.trim() || null,
+        }
+      );
+
+      if (!rpcError && rpcData && typeof rpcData === "object" && "id" in rpcData) {
+        return rpcData as AppointmentRow;
+      }
+
+      if (rpcError) {
+        const isMissingRpc =
+          rpcError.code === "PGRST202" ||
+          rpcError.message?.toLowerCase().includes("could not find the function") ||
+          (rpcError.message?.toLowerCase().includes("function") && rpcError.message?.toLowerCase().includes("not found")) ||
+          rpcError.message?.toLowerCase().includes("does not exist");
+
+        if (isMissingRpc) {
+          throw new Error(
+            "Database appointment rescheduling procedure unavailable. Please ensure database migrations are applied."
+          );
+        }
+        throw new Error(rpcError.message || "Could not reschedule appointment.");
+      }
+    } catch (errRaw: unknown) {
+      const err = errRaw as { message?: string; code?: string };
+      const isMissingRpc =
+        err.code === "PGRST202" ||
+        err.message?.toLowerCase().includes("could not find the function") ||
+        (err.message?.toLowerCase().includes("function") && err.message?.toLowerCase().includes("not found")) ||
+        err.message?.toLowerCase().includes("does not exist");
+
+      if (isMissingRpc) {
+        throw new Error(
+          "Database appointment rescheduling procedure unavailable. Please ensure database migrations are applied."
+        );
+      }
+      throw err;
+    }
+  }
+
+  // 8. Direct fallback for mock environments without RPC
   const { data: updated, error: updateError } = await db
     .from("appointments")
     .update({
@@ -759,7 +900,7 @@ export async function rescheduleAppointment(
     throw new Error("Could not reschedule appointment.");
   }
 
-  // 7. Concurrency Safety: verify doctor capacity did not exceed DOCTOR_SLOT_CAPACITY
+  // Concurrency Safety: verify doctor capacity did not exceed DOCTOR_SLOT_CAPACITY
   if (appt.doctor_profile_id) {
     const { count: postCount } = await db
       .from("appointments")
@@ -788,15 +929,6 @@ export async function rescheduleAppointment(
     }
   }
 
-  // 8. If appointment was checked in or in queue for the old slot, cancel those queue entries
-  await db
-    .from("queue_entries")
-    .update({ status: "CANCELLED" })
-    .eq("clinic_id", clinicId)
-    .eq("appointment_id", appointmentId)
-    .in("status", ["WAITING", "CALLED"]);
-
-  // 9. Audit Log with complete original and new schedule details
   await db.from("audit_logs").insert({
     clinic_id: clinicId,
     user_id: userId,
@@ -825,6 +957,58 @@ export async function cancelAppointment(
   appointmentId: string,
   reason?: string | null
 ): Promise<AppointmentRow> {
+  // 1. Atomic PostgreSQL RPC (single transaction for appointment + queue cancellation)
+  if (typeof (db as unknown as {
+      rpc: (fn: string, args: Record<string, unknown>) => Promise<{ data: unknown; error: { message?: string; code?: string } | null }>;
+    }).rpc === "function") {
+    try {
+      const { data: rpcData, error: rpcError } = await (db as unknown as {
+      rpc: (fn: string, args: Record<string, unknown>) => Promise<{ data: unknown; error: { message?: string; code?: string } | null }>;
+    }).rpc(
+        "cancel_appointment_atomic",
+        {
+          p_clinic_id: clinicId,
+          p_appointment_id: appointmentId,
+          p_reason: reason?.trim() || null,
+        }
+      );
+
+      if (!rpcError && rpcData && typeof rpcData === "object" && "id" in rpcData) {
+        return rpcData as AppointmentRow;
+      }
+
+      if (rpcError) {
+        const isMissingRpc =
+          rpcError.code === "PGRST202" ||
+          rpcError.message?.toLowerCase().includes("could not find the function") ||
+          (rpcError.message?.toLowerCase().includes("function") && rpcError.message?.toLowerCase().includes("not found")) ||
+          rpcError.message?.toLowerCase().includes("does not exist");
+
+        if (isMissingRpc) {
+          throw new Error(
+            "Database appointment cancellation procedure unavailable. Please ensure database migrations are applied."
+          );
+        }
+        throw new Error(rpcError.message || "Could not cancel appointment.");
+      }
+    } catch (errRaw: unknown) {
+      const err = errRaw as { message?: string; code?: string };
+      const isMissingRpc =
+        err.code === "PGRST202" ||
+        err.message?.toLowerCase().includes("could not find the function") ||
+        (err.message?.toLowerCase().includes("function") && err.message?.toLowerCase().includes("not found")) ||
+        err.message?.toLowerCase().includes("does not exist");
+
+      if (isMissingRpc) {
+        throw new Error(
+          "Database appointment cancellation procedure unavailable. Please ensure database migrations are applied."
+        );
+      }
+      throw err;
+    }
+  }
+
+  // 2. Direct fallback for mock environments without RPC
   const updatePayload: Database["public"]["Tables"]["appointments"]["Update"] = {
     status: "CANCELLED",
   };
@@ -841,14 +1025,6 @@ export async function cancelAppointment(
     .single();
 
   if (error || !updated) throw new Error("Could not cancel appointment.");
-
-  // If a queue entry was created for this appointment, cancel it as well
-  await db
-    .from("queue_entries")
-    .update({ status: "CANCELLED" })
-    .eq("clinic_id", clinicId)
-    .eq("appointment_id", appointmentId)
-    .in("status", ["WAITING", "CALLED"]);
 
   await db.from("audit_logs").insert({
     clinic_id: clinicId,
@@ -892,12 +1068,6 @@ export async function checkInPatient(
     .maybeSingle();
 
   if (existingActiveQueue) {
-    try {
-      const { getOrCreatePrescriptionForAppointment } = await import("./clinical.server");
-      await getOrCreatePrescriptionForAppointment(db, userId, clinicId, appointmentId);
-    } catch (e) {
-      console.error("[checkInPatient] error ensuring prescription:", e);
-    }
     return { appointment: appt, queueEntry: existingActiveQueue };
   }
 
@@ -970,14 +1140,6 @@ export async function checkInPatient(
     },
   });
 
-  // 7. Initialize e-Prescription & Draft Consultation for appointment
-  try {
-    const { getOrCreatePrescriptionForAppointment } = await import("./clinical.server");
-    await getOrCreatePrescriptionForAppointment(db, userId, clinicId, appointmentId);
-  } catch (rxErr) {
-    console.error("[checkInPatient] e-Prescription initialization error:", rxErr);
-  }
-
   return { appointment: updatedAppt ?? appt, queueEntry: newQueueEntry };
 }
 
@@ -1017,7 +1179,7 @@ export async function readQueueEntries(
   }
 
   const nameMap = await readDoctorNameMap(db, clinicId);
-  const rows: QueueEntryWithDetails[] = (data ?? []).map((row: any) => ({
+  const rows: QueueEntryWithDetails[] = ((data ?? []) as unknown as QueueEntryWithDetails[]).map((row) => ({
     ...row,
     doctor: row.doctor
       ? { ...row.doctor, display_name: nameMap.get(row.doctor.user_id) ?? "Doctor" }
@@ -1049,6 +1211,131 @@ export async function transitionQueueEntry(
 
   if (!isValidQueueTransition(queueEntry.status, newStatus)) {
     throw new Error(`Cannot transition queue from ${queueEntry.status} to ${newStatus}.`);
+  }
+
+  // Guard against concurrent CALLED or IN_CONSULTATION entries for the same doctor and date
+  if ((newStatus === "CALLED" || newStatus === "IN_CONSULTATION") && queueEntry.doctor_profile_id) {
+    let query = db
+      .from("queue_entries")
+      .select("id, queue_number, status")
+      .eq("clinic_id", clinicId)
+      .eq("doctor_profile_id", queueEntry.doctor_profile_id)
+      .eq("queue_date", queueEntry.queue_date)
+      .in("status", ["CALLED", "IN_CONSULTATION"]);
+
+    if (typeof (query as unknown as { neq: (...args: unknown[]) => typeof query }).neq === "function") {
+      query = (query as unknown as { neq: (...args: unknown[]) => typeof query }).neq("id", queueEntry.id);
+    }
+    const { data: activeConflict } = await query.maybeSingle();
+
+    if (
+      activeConflict &&
+      activeConflict.id !== queueEntry.id &&
+      (activeConflict.status === "CALLED" || activeConflict.status === "IN_CONSULTATION")
+    ) {
+      if (activeConflict.status === "IN_CONSULTATION") {
+        throw new Error(
+          `Doctor already has a patient (Queue #${activeConflict.queue_number}) currently in consultation. Please complete the current consultation before calling or consulting another patient.`
+        );
+      } else {
+        throw new Error(
+          `Doctor already has a patient (Queue #${activeConflict.queue_number}) called. Please proceed with consultation before calling or consulting another patient.`
+        );
+      }
+    }
+  }
+
+  // 1. Try atomic PostgreSQL RPC with shared doctor queue advisory lock
+  if (typeof (db as unknown as {
+      rpc: (fn: string, args: Record<string, unknown>) => Promise<{ data: unknown; error: { message?: string; code?: string } | null }>;
+    }).rpc === "function") {
+    try {
+      const { data: rpcData, error: rpcError } = await (db as unknown as {
+      rpc: (fn: string, args: Record<string, unknown>) => Promise<{ data: unknown; error: { message?: string; code?: string } | null }>;
+    }).rpc(
+        "transition_queue_entry",
+        {
+          p_clinic_id: clinicId,
+          p_queue_entry_id: queueEntryId,
+          p_new_status: newStatus,
+        }
+      );
+
+      if (!rpcError && rpcData && typeof rpcData === "object" && "id" in rpcData) {
+        const row = rpcData as QueueEntryRow;
+        if (newStatus === "COMPLETED" && (extra?.clinical_notes || extra?.assessment)) {
+          const nowIso = new Date().toISOString();
+          if (row.doctor_profile_id) {
+            let existingConsult = null;
+            if (row.appointment_id) {
+              const { data } = await db
+                .from("consultations")
+                .select("id, status")
+                .eq("clinic_id", clinicId)
+                .eq("appointment_id", row.appointment_id)
+                .maybeSingle();
+              existingConsult = data;
+            }
+
+            if (existingConsult) {
+              if (existingConsult.status !== "COMPLETED") {
+                await db
+                  .from("consultations")
+                  .update({
+                    clinical_notes: extra.clinical_notes ?? null,
+                    assessment: extra.assessment ?? null,
+                    status: "COMPLETED",
+                    completed_at: nowIso,
+                  })
+                  .eq("clinic_id", clinicId)
+                  .eq("id", existingConsult.id);
+              }
+            } else {
+              await db.from("consultations").insert({
+                clinic_id: clinicId,
+                patient_id: row.patient_id,
+                doctor_profile_id: row.doctor_profile_id,
+                appointment_id: row.appointment_id,
+                clinical_notes: extra.clinical_notes ?? null,
+                assessment: extra.assessment ?? null,
+                status: "COMPLETED",
+                completed_at: nowIso,
+              });
+            }
+          }
+        }
+        return row;
+      }
+
+      if (rpcError) {
+        const isMissingRpc =
+          rpcError.code === "PGRST202" ||
+          rpcError.message?.toLowerCase().includes("could not find the function") ||
+          (rpcError.message?.toLowerCase().includes("function") && rpcError.message?.toLowerCase().includes("not found")) ||
+          rpcError.message?.toLowerCase().includes("does not exist");
+
+        if (isMissingRpc) {
+          throw new Error(
+            "Database queue procedure unavailable. Please ensure database migrations are applied."
+          );
+        }
+        throw new Error(rpcError.message || `Failed to transition queue entry to ${newStatus}.`);
+      }
+    } catch (errRaw: unknown) {
+      const err = errRaw as { message?: string; code?: string };
+      const isMissingRpc =
+        err.code === "PGRST202" ||
+        err.message?.toLowerCase().includes("could not find the function") ||
+        (err.message?.toLowerCase().includes("function") && err.message?.toLowerCase().includes("not found")) ||
+        err.message?.toLowerCase().includes("does not exist");
+
+      if (isMissingRpc) {
+        throw new Error(
+          "Database queue procedure unavailable. Please ensure database migrations are applied."
+        );
+      }
+      throw err;
+    }
   }
 
   const nowIso = new Date().toISOString();
@@ -1119,11 +1406,15 @@ export async function transitionQueueEntry(
     }
   } else if (newStatus === "CANCELLED") {
     if (queueEntry.appointment_id) {
-      await db
+      let query = db
         .from("appointments")
         .update({ status: "NO_SHOW" })
         .eq("clinic_id", clinicId)
         .eq("id", queueEntry.appointment_id);
+      if (typeof (query as unknown as { neq: (...args: unknown[]) => typeof query }).neq === "function") {
+        query = (query as unknown as { neq: (...args: unknown[]) => typeof query }).neq("status", "CANCELLED").neq("status", "COMPLETED");
+      }
+      await query;
     }
   }
 
@@ -1172,23 +1463,97 @@ export async function callNextPatient(
   const { timezone } = await getClinicMetadata(db, clinicId);
   const targetDate = dateStr || getClinicLocalDate(new Date(), timezone);
 
-  // 1. Verify doctor has NO patient currently in consultation
+  // 1. Verify doctor has NO patient currently in consultation (IN_CONSULTATION)
   const { data: activeConsultation } = await db
     .from("queue_entries")
-    .select("id, queue_number")
+    .select("id, queue_number, status")
     .eq("clinic_id", clinicId)
     .eq("doctor_profile_id", doctorProfileId)
     .eq("queue_date", targetDate)
     .eq("status", "IN_CONSULTATION")
     .maybeSingle();
 
-  if (activeConsultation) {
+  if (activeConsultation && activeConsultation.status === "IN_CONSULTATION") {
     throw new Error(
       `Doctor already has a patient (Queue #${activeConsultation.queue_number}) currently in consultation. Please complete the current consultation before calling the next patient.`
     );
   }
 
-  // 2. Find earliest WAITING queue entry
+  // 2. Verify doctor has NO patient currently called (CALLED)
+  const { data: activeCalled } = await db
+    .from("queue_entries")
+    .select("id, queue_number, status")
+    .eq("clinic_id", clinicId)
+    .eq("doctor_profile_id", doctorProfileId)
+    .eq("queue_date", targetDate)
+    .eq("status", "CALLED")
+    .maybeSingle();
+
+  if (activeCalled && activeCalled.status === "CALLED") {
+    throw new Error(
+      `Doctor already has a patient (Queue #${activeCalled.queue_number}) called. Please proceed with consultation before calling another patient.`
+    );
+  }
+
+  // 3. Try atomic PostgreSQL RPC with shared doctor queue lock
+  if (typeof (db as unknown as {
+      rpc: (fn: string, args: Record<string, unknown>) => Promise<{ data: unknown; error: { message?: string; code?: string } | null }>;
+    }).rpc === "function") {
+    try {
+      const { data: rpcData, error: rpcError } = await (db as unknown as {
+      rpc: (fn: string, args: Record<string, unknown>) => Promise<{ data: unknown; error: { message?: string; code?: string } | null }>;
+    }).rpc(
+        "call_next_queue_patient",
+        {
+          p_clinic_id: clinicId,
+          p_doctor_profile_id: doctorProfileId,
+          p_queue_date: targetDate,
+        }
+      );
+
+      if (!rpcError) {
+        if (rpcData && typeof rpcData === "object" && "id" in rpcData) {
+          return rpcData as QueueEntryRow;
+        }
+        if (rpcData === null) {
+          return null;
+        }
+      }
+
+      if (rpcError) {
+        const isAccessRestricted =
+          rpcError.code === "42501" ||
+          rpcError.message?.toLowerCase().includes("access is unavailable") ||
+          rpcError.message?.toLowerCase().includes("access not available");
+        const isMissingRpc =
+          rpcError.code === "PGRST202" ||
+          rpcError.message?.toLowerCase().includes("could not find the function") ||
+          (rpcError.message?.toLowerCase().includes("function") && rpcError.message?.toLowerCase().includes("not found")) ||
+          rpcError.message?.toLowerCase().includes("does not exist");
+
+        if (!isMissingRpc && !isAccessRestricted) {
+          throw new Error(rpcError.message || "Failed to call next patient.");
+        }
+      }
+    } catch (errRaw: unknown) {
+      const err = errRaw as { message?: string; code?: string };
+      const isAccessRestricted =
+        err.code === "42501" ||
+        err.message?.toLowerCase().includes("access is unavailable") ||
+        err.message?.toLowerCase().includes("access not available");
+      const isMissingRpc =
+        err.code === "PGRST202" ||
+        err.message?.toLowerCase().includes("could not find the function") ||
+        (err.message?.toLowerCase().includes("function") && err.message?.toLowerCase().includes("not found")) ||
+        err.message?.toLowerCase().includes("does not exist");
+
+      if (!isMissingRpc && !isAccessRestricted) {
+        throw err;
+      }
+    }
+  }
+
+  // 4. Fallback check for test environments where RPC is not implemented
   const { data: nextWaiting, error } = await db
     .from("queue_entries")
     .select("*")
@@ -1245,7 +1610,7 @@ export async function consultActivePatient(
     extra
   );
 
-  // 3. Automatically select and call next eligible waiting patient
+  // 3. Automatically select and call next eligible waiting patient via atomic callNextPatient
   const { data: nextWaiting } = await db
     .from("queue_entries")
     .select("*")
@@ -1258,8 +1623,8 @@ export async function consultActivePatient(
     .maybeSingle();
 
   let nextCalled: QueueEntryRow | null = null;
-  if (nextWaiting) {
-    nextCalled = await transitionQueueEntry(db, userId, clinicId, nextWaiting.id, "CALLED");
+  if (nextWaiting && nextWaiting.status === "WAITING") {
+    nextCalled = await callNextPatient(db, userId, clinicId, doctorProfileId, activeEntry.queue_date);
   }
 
   return { completed, next: nextCalled };
@@ -1432,7 +1797,7 @@ export async function updateClinicWorkingHours(
 
   const { data, error } = await db
     .from("clinics")
-    .update({ working_hours: updatedWorkingHours as any })
+    .update({ working_hours: updatedWorkingHours as unknown as never })
     .eq("id", clinicId)
     .select("working_hours")
     .single();
@@ -1475,7 +1840,7 @@ export async function setClinicDateOpenStatus(
 
   const { error } = await db
     .from("clinics")
-    .update({ working_hours: updatedWorkingHours as any })
+    .update({ working_hours: updatedWorkingHours as unknown as never })
     .eq("id", clinicId);
 
   if (error) throw new Error("Could not update clinic date open/closed status.");
@@ -1502,7 +1867,7 @@ export async function setDoctorDailyAvailability(
   clinicId: string,
   doctorProfileId: string,
   dateStr: string,
-  status: "AVAILABLE" | "BUSY"
+  status: "AVAILABLE" | "BUSY" | "AWAY"
 ) {
   const { data: doc, error: docError } = await db
     .from("doctor_profiles")
@@ -1522,7 +1887,7 @@ export async function setDoctorDailyAvailability(
 
   const { error: updateError } = await db
     .from("doctor_profiles")
-    .update({ availability: nextAvail as any })
+    .update({ availability: nextAvail as unknown as never })
     .eq("clinic_id", clinicId)
     .eq("id", doctorProfileId);
 
@@ -1562,6 +1927,15 @@ export async function requestDoctorLeave(
     : {}) as DoctorAvailabilityConfig;
 
   const leaves = currentAvail.leaves || [];
+  const existingLeave = leaves.find(
+    (l) => l.date === dateStr && (l.status === "PENDING" || l.status === "APPROVED")
+  );
+  if (existingLeave) {
+    throw new Error(
+      `A leave request for ${dateStr} has already been submitted (${existingLeave.status.toLowerCase()}).`
+    );
+  }
+
   const newLeave: DoctorLeaveItem = {
     id: crypto.randomUUID(),
     date: dateStr,
@@ -1574,7 +1948,7 @@ export async function requestDoctorLeave(
 
   const { error } = await db
     .from("doctor_profiles")
-    .update({ availability: nextAvail as any })
+    .update({ availability: nextAvail as unknown as never })
     .eq("clinic_id", clinicId)
     .eq("id", doctorProfileId);
 
@@ -1623,7 +1997,7 @@ export async function reviewDoctorLeave(
 
   const { error } = await db
     .from("doctor_profiles")
-    .update({ availability: nextAvail as any })
+    .update({ availability: nextAvail as unknown as never })
     .eq("clinic_id", clinicId)
     .eq("id", doctorProfileId);
 
@@ -1676,7 +2050,7 @@ export async function getAffectedAppointments(
   if (error || !data) return [];
 
   const nameMap = await readDoctorNameMap(db, clinicId);
-  return data.map((row: any) => ({
+  return (data as unknown as AppointmentWithDetails[]).map((row) => ({
     ...row,
     doctor: row.doctor
       ? { ...row.doctor, display_name: nameMap.get(row.doctor.user_id) ?? "Doctor" }

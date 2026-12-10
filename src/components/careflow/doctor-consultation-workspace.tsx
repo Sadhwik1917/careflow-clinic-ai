@@ -39,7 +39,11 @@ import {
 import {
   saveOrCompleteConsultationFn,
 } from "@/lib/clinical.functions";
-import type { MedicationItem, SaveConsultationInput } from "@/lib/clinical";
+import type {
+  MedicationItem,
+  PrescriptionWithDetails,
+  SaveConsultationInput,
+} from "@/lib/clinical";
 import {
   FREQUENCY_PRESETS,
   MEAL_TIMING_OPTIONS,
@@ -47,7 +51,7 @@ import {
   formatMealTimingLabel,
 } from "@/lib/clinical";
 import { PrescriptionPreviewDialog } from "./prescription-preview-dialog";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 
 interface DoctorConsultationWorkspaceProps {
   clinicId: string;
@@ -88,6 +92,7 @@ export function DoctorConsultationWorkspace({
 
   // Preview prescription dialog state
   const [previewOpen, setPreviewOpen] = React.useState(false);
+  const isSubmittingRef = React.useRef(false);
 
   // Initialize state from existing context when loaded
   const hasInitialized = React.useRef(false);
@@ -108,11 +113,11 @@ export function DoctorConsultationWorkspace({
       if (context.medications && context.medications.length > 0) {
         setMedications(
           context.medications.map((m) => ({
-            name: (m as any).medicine_name || (m as any).medication_name || "",
-            medicine_name: (m as any).medicine_name || (m as any).medication_name || "",
+            name: (m as { medicine_name?: string; medication_name?: string }).medicine_name || (m as { medicine_name?: string; medication_name?: string }).medication_name || "",
+            medicine_name: (m as { medicine_name?: string; medication_name?: string }).medicine_name || (m as { medicine_name?: string; medication_name?: string }).medication_name || "",
             dosage: m.dosage || undefined,
             frequency: m.frequency || "1-0-1",
-            meal_timing: (m as any).meal_timing || undefined,
+            meal_timing: (m as { meal_timing?: string }).meal_timing || undefined,
             duration: m.duration || undefined,
             instructions: m.instructions || undefined,
           }))
@@ -196,7 +201,7 @@ export function DoctorConsultationWorkspace({
         onSaveDraft?.();
       }
     },
-    onError: (err: any) => {
+    onError: (err: Error) => {
       toast.error(err?.message || "Failed to save consultation.");
     },
   });
@@ -220,7 +225,7 @@ export function DoctorConsultationWorkspace({
           <span>Error loading clinical consultation context</span>
         </div>
         <p className="text-xs text-muted-foreground">
-          {(error as any)?.message || "Failed to retrieve appointment and patient data."}
+          {(error as Error | null)?.message || "Failed to retrieve appointment and patient data."}
         </p>
       </div>
     );
@@ -230,21 +235,28 @@ export function DoctorConsultationWorkspace({
   const vitals = context.vitals;
   const isCompleted = context.consultation?.status === "COMPLETED";
 
+  // Normalize consultation details explicitly before passing to PrescriptionPreviewDialog
+  const normalizedConsultation: PrescriptionWithDetails["consultation"] = context.consultation
+    ? {
+        ...context.consultation,
+        assessment,
+        chief_complaint: chiefComplaint,
+        clinical_notes: clinicalNotes,
+        follow_up_date: followUpDate || null,
+        follow_up_notes: followUpNotes || null,
+        vitals: context.vitals,
+      }
+    : null;
+
   // Build synthetic PrescriptionWithDetails for preview
-  const previewPrescription = context.prescription
+  const previewPrescription: PrescriptionWithDetails | null = context.prescription
     ? {
         ...context.prescription,
         patient: context.patient,
         doctor: context.doctor,
-        consultation: {
-          ...context.consultation,
-          assessment,
-          chief_complaint: chiefComplaint,
-          clinical_notes: clinicalNotes,
-          follow_up_date: followUpDate || null,
-          follow_up_notes: followUpNotes || null,
-          vitals: context.vitals,
-        },
+        clinic: context.clinic ?? null,
+        consultation: normalizedConsultation,
+        vitals: context.vitals,
         items: medications.map((m, idx) => ({
           id: `item-${idx}`,
           prescription_id: context.prescription?.id || "",
@@ -314,7 +326,15 @@ export function DoctorConsultationWorkspace({
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => saveMutation.mutate(false)}
+                onClick={() => {
+                  if (isSubmittingRef.current || saveMutation.isPending) return;
+                  isSubmittingRef.current = true;
+                  saveMutation.mutate(false, {
+                    onSettled: () => {
+                      isSubmittingRef.current = false;
+                    },
+                  });
+                }}
                 disabled={saveMutation.isPending}
                 className="gap-1.5"
               >
@@ -325,11 +345,17 @@ export function DoctorConsultationWorkspace({
                 type="button"
                 size="sm"
                 onClick={() => {
+                  if (isSubmittingRef.current || saveMutation.isPending) return;
                   if (!assessment.trim()) {
                     toast.error("Please enter a Clinical Diagnosis / Assessment before completing.");
                     return;
                   }
-                  saveMutation.mutate(true);
+                  isSubmittingRef.current = true;
+                  saveMutation.mutate(true, {
+                    onSettled: () => {
+                      isSubmittingRef.current = false;
+                    },
+                  });
                 }}
                 disabled={saveMutation.isPending}
                 className="gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-medium"
@@ -561,7 +587,7 @@ export function DoctorConsultationWorkspace({
                 <Label className="text-xs font-medium">Meal Timing</Label>
                 <Select
                   value={newMedMealTiming}
-                  onValueChange={(val: any) => setNewMedMealTiming(val)}
+                  onValueChange={(val: string) => setNewMedMealTiming(val as Parameters<typeof setNewMedMealTiming>[0])}
                 >
                   <SelectTrigger className="h-9 text-xs">
                     <SelectValue placeholder="Select meal timing" />

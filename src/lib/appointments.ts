@@ -75,8 +75,10 @@ export interface DoctorLeaveItem {
   created_at: string;
 }
 
+export type DoctorDailyStatus = "AVAILABLE" | "BUSY" | "AWAY";
+
 export interface DoctorAvailabilityConfig {
-  daily_overrides?: Record<string, "AVAILABLE" | "BUSY">;
+  daily_overrides?: Record<string, DoctorDailyStatus>;
   leaves?: DoctorLeaveItem[];
   schedule?: Record<string, { enabled?: boolean; start?: string; end?: string; duration?: number }>;
 }
@@ -90,7 +92,7 @@ export interface TimeSlot {
   displayTime: string; // "09:00 AM"
   available: boolean;
   bookedCount?: number;
-  reason?: "Booked" | "Past" | "Doctor on leave" | "Doctor busy" | "Clinic closed" | "Break time" | "Doctor inactive" | "Outside schedule" | undefined;
+  reason?: "Booked" | "Past" | "Doctor on leave" | "Doctor busy" | "Doctor away" | "Clinic closed" | "Break time" | "Doctor inactive" | "Outside schedule" | undefined;
 }
 
 export const appointmentStatusLabel: Record<AppointmentStatus, string> = {
@@ -217,8 +219,9 @@ export function clinicLocalToUtc(
   }
 
   let utc = new Date(Date.UTC(year, month - 1, day, hour, min, 0, 0));
+  const targetAsTzUtc = utc.getTime();
   try {
-    const inv = new Intl.DateTimeFormat("en-CA", {
+    const formatter = new Intl.DateTimeFormat("en-CA", {
       timeZone,
       year: "numeric",
       month: "2-digit",
@@ -226,19 +229,23 @@ export function clinicLocalToUtc(
       hour: "2-digit",
       minute: "2-digit",
       second: "2-digit",
-      hour12: false,
-    }).format(utc);
+      hourCycle: "h23",
+    });
 
-    const parts = inv.match(/(\d{4})-(\d{2})-(\d{2})[,\s]+(\d{2}):(\d{2}):(\d{2})/);
-    if (parts) {
+    for (let pass = 0; pass < 2; pass++) {
+      const inv = formatter.format(utc);
+      const parts = inv.match(/(\d{4})-(\d{2})-(\d{2})[,\s]+(\d{2}):(\d{2}):(\d{2})/);
+      if (!parts) break;
       const tzYear = Number(parts[1]);
       const tzMonth = Number(parts[2]);
       const tzDay = Number(parts[3]);
-      const tzHour = Number(parts[4]);
+      const rawHour = Number(parts[4]);
+      const tzHour = rawHour === 24 ? 0 : rawHour;
       const tzMin = Number(parts[5]);
       const tzSec = Number(parts[6]);
       const asTzUtc = Date.UTC(tzYear, tzMonth - 1, tzDay, tzHour, tzMin, tzSec);
-      const diff = asTzUtc - utc.getTime();
+      const diff = asTzUtc - targetAsTzUtc;
+      if (diff === 0) break;
       utc = new Date(utc.getTime() - diff);
     }
   } catch {
@@ -366,7 +373,7 @@ export interface AppointmentRescheduleInfo {
  */
 export function getAppointmentRescheduleInfo(notes?: string | null): AppointmentRescheduleInfo {
   if (!notes) return { isRescheduled: false, originalSchedule: null, reason: null, history: [] };
-  const regex = /\[Rescheduled from (.+?\))(?:[:\-]\s*([^\]]+))?\]/g;
+  const regex = /\[Rescheduled from (.+?\))(?:[:-]\s*([^\]]+))?\]/g;
   let matches = Array.from(notes.matchAll(regex));
   if (matches.length === 0) {
     const bracketRegex = /\[Rescheduled from (.+?)(?::\s+([^\]]+))?\]/g;
@@ -525,18 +532,18 @@ export function calculateDoctorSlots(
     return [];
   }
 
-  // 4. Doctor Daily Availability (Doctor-side Available / Busy control)
-  const dailyOverrides = avail.daily_overrides ?? {};
-  if (dailyOverrides[dateStr] === "BUSY") {
-    return [];
-  }
-
-  // 5. Doctor Approved Leave check for dateStr
+  // 4. Doctor Approved Leave check for dateStr (takes precedence over daily availability)
   const leaves = avail.leaves ?? [];
   const hasApprovedLeave = leaves.some(
     (l) => l.date === dateStr && l.status === "APPROVED"
   );
   if (hasApprovedLeave) {
+    return [];
+  }
+
+  // 5. Doctor Daily Availability (Doctor-side Available / Busy / Away control)
+  const dailyOverrides = avail.daily_overrides ?? {};
+  if (dailyOverrides[dateStr] === "BUSY" || dailyOverrides[dateStr] === "AWAY") {
     return [];
   }
 

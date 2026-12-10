@@ -15,11 +15,24 @@ type Db = {
   rpc: (fn: string, args: Record<string, unknown>) => PromiseLike<{ data: unknown; error: unknown }>;
 };
 
+type SummaryQueryResult<T = Record<string, unknown>> = PromiseLike<{ data: T | null; error: unknown }>;
+type SummaryQuery<T = Record<string, unknown>> = SummaryQueryResult<T[]> & {
+  select: (cols: string) => SummaryQuery<T>;
+  eq: (col: string, val: unknown) => SummaryQuery<T>;
+  in: (col: string, vals: unknown[]) => SummaryQuery<T>;
+  or: (filter: string) => SummaryQuery<T>;
+  order: (col: string, opts?: { ascending?: boolean }) => SummaryQuery<T>;
+  limit: (n: number) => SummaryQuery<T>;
+  maybeSingle: () => SummaryQueryResult<T>;
+};
+type TypedDb = { from: <T = Record<string, unknown>>(table: string) => SummaryQuery<T> };
+
 /** Verifies the caller is an active OWNER/DOCTOR/STAFF member of the clinic. Platform admins are refused. */
 async function assertSummaryAccess(db: Db, userId: string, clinicId: string) {
-  const { data: profile, error } = await (db.from("profiles") as any).select("platform_role, status").eq("id", userId).maybeSingle();
+  const tdb = db as unknown as TypedDb;
+  const { data: profile, error } = await tdb.from<{ platform_role: string | null; status: string }>("profiles").select("platform_role, status").eq("id", userId).maybeSingle();
   if (error || !profile || profile.status !== "ACTIVE" || profile.platform_role === "PLATFORM_ADMIN") throw new Error("NOT_AUTHORISED");
-  const { data: membership, error: mErr } = await (db.from("clinic_members") as any)
+  const { data: membership, error: mErr } = await tdb.from<{ role: string; status: string }>("clinic_members")
     .select("role, status").eq("clinic_id", clinicId).eq("user_id", userId).maybeSingle();
   if (mErr || !membership || membership.status !== "ACTIVE" || !canRequestSummary(membership.role)) throw new Error("NOT_AUTHORISED");
 }
@@ -34,7 +47,7 @@ export const listSummaryPatients = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const db = context.supabase as unknown as Db;
     await assertSummaryAccess(db, context.userId, data.clinicId);
-    let q = (context.supabase.from("patients") as any)
+    let q = (context.supabase as unknown as TypedDb).from<{ id: string; patient_number: string; first_name: string | null; last_name: string | null }>("patients")
       .select("id, patient_number, first_name, last_name")
       .eq("clinic_id", data.clinicId).eq("status", "ACTIVE")
       .order("first_name").limit(20);
@@ -42,9 +55,9 @@ export const listSummaryPatients = createServerFn({ method: "POST" })
     if (s) q = q.or(`first_name.ilike.%${s.replace(/[%,.]/g, "")}%,last_name.ilike.%${s.replace(/[%,.]/g, "")}%,patient_number.ilike.%${s.replace(/[%,.]/g, "")}%`);
     const { data: rows, error } = await q;
     if (error) throw new Error("NOT_AUTHORISED");
-    const patients: SummaryPatient[] = (rows ?? []).map((p: any) => ({
-      id: p.id as string,
-      patientNumber: p.patient_number as string,
+    const patients: SummaryPatient[] = (rows ?? []).map((p) => ({
+      id: p.id,
+      patientNumber: p.patient_number,
       label: [p.first_name, p.last_name].filter(Boolean).join(" "),
     }));
     return { patients };
@@ -57,31 +70,38 @@ export const listSummaryPatients = createServerFn({ method: "POST" })
  * so they are deliberately not used for clinical data.
  */
 async function gatherFacts(db: Db, clinicId: string, patientId: string): Promise<SummaryFacts> {
-  const { data: patient, error } = await (db.from("patients") as any)
+  const tdb = db as unknown as TypedDb;
+  type PatientFactRow = { patient_number: string; first_name: string; last_name: string; date_of_birth: string | null; gender: string | null; notes: string | null };
+  type ConsFactRow = { created_at: string; status: string; chief_complaint: string | null; clinical_notes: string | null; assessment: string | null; follow_up_date: string | null };
+  type VitalFactRow = { recorded_at: string; temperature: number | null; blood_pressure_systolic: number | null; blood_pressure_diastolic: number | null; heart_rate: number | null; respiratory_rate: number | null; oxygen_saturation: number | null; weight: number | null; height: number | null };
+  type RxFactRow = { id: string; prescription_date: string; status: string; instructions: string | null };
+  type RxItemFactRow = { prescription_id: string; medicine_name: string; dosage: string | null; frequency: string | null; duration: string | null; instructions: string | null };
+
+  const { data: patient, error } = await tdb.from<PatientFactRow>("patients")
     .select("patient_number, first_name, last_name, date_of_birth, gender, notes")
     .eq("clinic_id", clinicId).eq("id", patientId).maybeSingle();
   if (error || !patient) throw new Error("NOT_AUTHORISED");
 
   const [cons, vits, rxs] = await Promise.all([
-    (db.from("consultations") as any)
+    tdb.from<ConsFactRow>("consultations")
       .select("created_at, status, chief_complaint, clinical_notes, assessment, follow_up_date")
       .eq("clinic_id", clinicId).eq("patient_id", patientId)
       .order("created_at", { ascending: false }).limit(MAX_CONSULTATIONS),
-    (db.from("vitals") as any)
+    tdb.from<VitalFactRow>("vitals")
       .select("recorded_at, temperature, blood_pressure_systolic, blood_pressure_diastolic, heart_rate, respiratory_rate, oxygen_saturation, weight, height")
       .eq("clinic_id", clinicId).eq("patient_id", patientId)
       .order("recorded_at", { ascending: false }).limit(MAX_VITALS),
-    (db.from("prescriptions") as any)
+    tdb.from<RxFactRow>("prescriptions")
       .select("id, prescription_date, status, instructions")
       .eq("clinic_id", clinicId).eq("patient_id", patientId)
       .order("prescription_date", { ascending: false }).limit(MAX_PRESCRIPTIONS),
   ]);
   if (cons.error || vits.error || rxs.error) throw new Error("NOT_AUTHORISED");
 
-  const rxRows = (rxs.data ?? []) as any[];
-  let items: any[] = [];
+  const rxRows = rxs.data ?? [];
+  let items: RxItemFactRow[] = [];
   if (rxRows.length) {
-    const { data: itemRows, error: iErr } = await (db.from("prescription_items") as any)
+    const { data: itemRows, error: iErr } = await tdb.from<RxItemFactRow>("prescription_items")
       .select("prescription_id, medicine_name, dosage, frequency, duration, instructions")
       .in("prescription_id", rxRows.map((r) => r.id));
     if (iErr) throw new Error("NOT_AUTHORISED");
@@ -93,11 +113,11 @@ async function gatherFacts(db: Db, clinicId: string, patientId: string): Promise
       patientNumber: patient.patient_number, firstName: patient.first_name, lastName: patient.last_name,
       dateOfBirth: patient.date_of_birth, gender: patient.gender, notes: patient.notes,
     },
-    consultations: ((cons.data ?? []) as any[]).map((c) => ({
+    consultations: (cons.data ?? []).map((c) => ({
       date: c.created_at, status: c.status, chiefComplaint: c.chief_complaint,
       clinicalNotes: c.clinical_notes, assessment: c.assessment, followUpDate: c.follow_up_date,
     })),
-    vitals: ((vits.data ?? []) as any[]).map((v) => ({
+    vitals: (vits.data ?? []).map((v) => ({
       recordedAt: v.recorded_at, temperatureC: v.temperature,
       bloodPressure: v.blood_pressure_systolic != null && v.blood_pressure_diastolic != null
         ? `${v.blood_pressure_systolic}/${v.blood_pressure_diastolic} mmHg` : null,

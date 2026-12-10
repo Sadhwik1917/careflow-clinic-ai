@@ -167,7 +167,7 @@ export function PatientPrescriptionsView({ clinicId }: PatientPrescriptionsViewP
                             <div className="flex items-start justify-between gap-2">
                               <div>
                                 <span className="font-bold text-sm text-foreground block">
-                                  {(item as any).medicine_name || (item as any).medication_name || "Medicine"}
+                                  {(item as { medicine_name?: string; medication_name?: string }).medicine_name || (item as { medicine_name?: string; medication_name?: string }).medication_name || "Medicine"}
                                 </span>
                                 {item.dosage && (
                                   <span className="text-xs text-muted-foreground font-mono">
@@ -184,9 +184,9 @@ export function PatientPrescriptionsView({ clinicId }: PatientPrescriptionsViewP
                             </div>
 
                             <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px]">
-                              {(item as any).meal_timing && (
+                              {(item as { meal_timing?: string | null }).meal_timing && (
                                 <Badge variant="secondary" className="text-[10px]">
-                                  {formatMealTimingLabel((item as any).meal_timing)}
+                                  {formatMealTimingLabel((item as { meal_timing?: string | null }).meal_timing)}
                                 </Badge>
                               )}
                               {item.duration && (

@@ -17,7 +17,7 @@ import { Badge } from "@/components/ui/badge";
 import { recordAppointmentVitalsFn } from "@/lib/clinical.functions";
 import { appointmentClinicalContextQuery } from "@/lib/clinical-queries";
 import type { VitalsInput } from "@/lib/clinical";
-import { toast } from "sonner";
+import { toast } from "@/lib/toast";
 
 interface VitalsDialogProps {
   open: boolean;
@@ -122,7 +122,7 @@ export function VitalsDialog({
       onSuccess?.();
       onOpenChange(false);
     },
-    onError: (err: any) => {
+    onError: (err: Error) => {
       toast.error(err?.message || "Failed to record patient vitals.");
     },
   });

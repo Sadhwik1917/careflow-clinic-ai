@@ -46,7 +46,7 @@ function createClinicalDbMock(options: {
   invoiceStatus?: "ISSUED" | "PAID" | "CANCELLED";
   appointmentDoctorProfileId?: string;
   concurrencyConflict?: boolean;
-  rpcError?: any;
+  rpcError?: { message: string; code?: string } | null;
   existingPaymentReference?: string;
 } = {}) {
   const role = options.role ?? "DOCTOR";
@@ -120,14 +120,20 @@ function createClinicalDbMock(options: {
   };
 
   const calls: [string, unknown[]][] = [];
-  const insertedRows: Record<string, any[]> = {};
+  const insertedRows: Record<string, Record<string, unknown>[]> = {};
+  let currentQueueStatus = "IN_CONSULTATION";
 
   const from = (table: string) => {
-    const filters: Record<string, any> = {};
-    let pendingInsert: any = null;
-    let pendingUpdate: any = null;
+    const filters: Record<string, unknown> = {};
+    let pendingInsert: ({ status?: string; [key: string]: unknown }) | Array<{ status?: string; [key: string]: unknown }> | null = null;
+    let pendingUpdate: { status?: string; [key: string]: unknown } | null = null;
 
-    const chain: any = {};
+    const chain: {
+      single?: () => Promise<unknown>;
+      maybeSingle?: () => Promise<unknown>;
+      then?: (resolve: (val: unknown) => unknown) => void;
+      [key: string]: unknown;
+    } = {};
     for (const m of [
       "select",
       "insert",
@@ -139,22 +145,25 @@ function createClinicalDbMock(options: {
       "in",
       "limit",
     ]) {
-      chain[m] = (...args: any[]) => {
+      chain[m] = (...args: unknown[]) => {
         calls.push([`${table}.${m}`, args]);
-        if (m === "eq") {
-          filters[args[0]] = args[1];
+        if (m === "eq" || m === "in" || m === "neq") {
+          filters[args[0] as string] = args[1];
         }
         if (m === "insert") {
-          pendingInsert = args[0];
+          pendingInsert = args[0] as Record<string, unknown> | Record<string, unknown>[] | null;
           if (!insertedRows[table]) insertedRows[table] = [];
           if (Array.isArray(args[0])) {
             insertedRows[table].push(...args[0]);
           } else {
-            insertedRows[table].push(args[0]);
+            insertedRows[table].push(args[0] as Record<string, unknown>);
           }
         }
         if (m === "update") {
-          pendingUpdate = args[0];
+          pendingUpdate = args[0] as Record<string, unknown> | null;
+          if (table === "queue_entries" && (args[0] as { status?: string } | undefined)?.status) {
+            currentQueueStatus = (args[0] as { status: string }).status;
+          }
         }
         return chain;
       };
@@ -187,6 +196,18 @@ function createClinicalDbMock(options: {
               specialization: "General Medicine",
               department: "OPD",
               user_id: userId,
+            },
+            clinic: {
+              id: clinicId,
+              name: "Apex Healthcare",
+              display_name: "Apex Healthcare Clinic",
+              logo_url: "https://example.com/logo.png",
+              address: "123 Healthcare Blvd",
+              city: "Hyderabad",
+              state: "Telangana",
+              postal_code: "500081",
+              phone: "+91 98765 43210",
+              email: "contact@apexhealth.com",
             },
           },
           error: null,
@@ -306,7 +327,7 @@ function createClinicalDbMock(options: {
             doctor_profile_id: doctorId,
             queue_date: "2026-10-28",
             queue_number: 1,
-            status: "IN_CONSULTATION",
+            status: currentQueueStatus,
             checked_in_at: new Date().toISOString(),
           },
           error: null,
@@ -315,7 +336,7 @@ function createClinicalDbMock(options: {
       return { data: null, error: null };
     };
 
-    chain.then = (resolve: any) => {
+    chain.then = (resolve: (val: unknown) => unknown) => {
       if (table === "prescription_items") {
         resolve({
           data: [
@@ -339,6 +360,18 @@ function createClinicalDbMock(options: {
           data: [
             {
               ...prescriptionRow,
+              clinic: {
+                id: clinicId,
+                name: "Apex Healthcare",
+                display_name: "Apex Healthcare Clinic",
+                logo_url: "https://example.com/logo.png",
+                address: "123 Healthcare Blvd",
+                city: "Hyderabad",
+                state: "Telangana",
+                postal_code: "500081",
+                phone: "+91 98765 43210",
+                email: "contact@apexhealth.com",
+              },
               patient: {
                 id: patientId,
                 patient_number: "P-1001",
@@ -423,7 +456,17 @@ function createClinicalDbMock(options: {
     return chain;
   };
 
-  const rpc = (fn: string, args: any) => {
+  const rpc = (
+    fn: string,
+    args: {
+      p_clinic_id?: string;
+      p_invoice_id?: string;
+      p_amount?: number;
+      p_payment_method?: string;
+      p_reference?: string;
+      [key: string]: unknown;
+    },
+  ) => {
     calls.push([`rpc.${fn}`, [args]]);
     if (fn === "clinic_is_operational") {
       return Promise.resolve({ data: true, error: null });
@@ -512,7 +555,7 @@ function createClinicalDbMock(options: {
     insertedRows,
   } as unknown as SupabaseClient<Database> & {
     calls: [string, unknown[]][];
-    insertedRows: Record<string, any[]>;
+    insertedRows: Record<string, Record<string, unknown>[]>;
   };
 
   // Mock assertClinicMemberWithRoles
@@ -525,17 +568,17 @@ function createClinicalDbMock(options: {
 // -------------------------------------------------------------
 
 describe("CAREFLOW AI — Doctor Consultation & e-Prescription Clinical Workflow", () => {
-  it("Requirement 1: Initializes exactly one e-Prescription and prevents duplicates", async () => {
-    // 1. First check-in: consultation and prescription are initialized
+  it("Requirement 1: Authorized doctor initializes exactly one e-Prescription and prevents duplicates", async () => {
+    // 1. Doctor consultation starts: consultation and prescription are initialized
     const db1 = createClinicalDbMock({
-      role: "STAFF",
+      role: "DOCTOR",
       existingConsultation: false,
       existingPrescription: false,
     });
 
     const init1 = await getOrCreatePrescriptionForAppointment(
       db1,
-      staffUserId,
+      userId,
       clinicId,
       appointmentId
     );
@@ -545,16 +588,16 @@ describe("CAREFLOW AI — Doctor Consultation & e-Prescription Clinical Workflow
     expect(init1.consultation.status).toBe("DRAFT");
     expect(init1.prescription.status).toBe("ACTIVE");
 
-    // 2. Second check-in or reload: returns the existing records without duplicate insertions
+    // 2. Subsequent access or reload: returns the existing records without duplicate insertions
     const db2 = createClinicalDbMock({
-      role: "STAFF",
+      role: "DOCTOR",
       existingConsultation: true,
       existingPrescription: true,
     });
 
     const init2 = await getOrCreatePrescriptionForAppointment(
       db2,
-      staffUserId,
+      userId,
       clinicId,
       appointmentId
     );
@@ -593,7 +636,7 @@ describe("CAREFLOW AI — Doctor Consultation & e-Prescription Clinical Workflow
 
     expect(vitals).toBeDefined();
     expect(db.insertedRows["audit_logs"]).toBeDefined();
-    expect(db.insertedRows["audit_logs"]![0]!.action).toBe("PATIENT_VITALS_RECORDED");
+    expect(db.insertedRows["audit_logs"]![0]!["action"]).toBe("PATIENT_VITALS_RECORDED");
 
     // Verify vitals are returned in clinical context for the doctor
     const context = await getAppointmentClinicalContext(
@@ -627,7 +670,7 @@ describe("CAREFLOW AI — Doctor Consultation & e-Prescription Clinical Workflow
     expect(started.consultation).toBeDefined();
     expect(started.prescription.id).toBe(prescriptionId);
     expect(
-      db.insertedRows["audit_logs"]!.some((a: any) => a.action === "CONSULTATION_STARTED")
+      db.insertedRows["audit_logs"]!.some((a) => a["action"] === "CONSULTATION_STARTED")
     ).toBe(true);
   });
 
@@ -709,9 +752,9 @@ describe("CAREFLOW AI — Doctor Consultation & e-Prescription Clinical Workflow
     expect(result.invoice).toBeDefined();
     expect(db.insertedRows["invoices"]).toBeDefined();
     const createdInvoice = db.insertedRows["invoices"]![0]!;
-    expect(createdInvoice.total_amount).toBe(700);
-    expect(createdInvoice.status).toBe("ISSUED");
-    expect(createdInvoice.amount_due).toBe(700);
+    expect(createdInvoice["total_amount"]).toBe(700);
+    expect(createdInvoice["status"]).toBe("ISSUED");
+    expect(createdInvoice["amount_due"]).toBe(700);
 
     // 3. Invoice items recorded
     expect(db.insertedRows["invoice_items"]).toBeDefined();
@@ -927,9 +970,143 @@ describe("CAREFLOW AI — Doctor Consultation & e-Prescription Clinical Workflow
       await listDoctorPrescriptions(db, userId, clinicId, otherDoctorId);
 
       // Verify that the query enforced doctor's own doctorId instead of otherDoctorId
-      const eqCalls = db.calls.filter((c) => c[0] === "prescriptions.eq" && (c[1] as any)[0] === "doctor_profile_id");
+      const eqCalls = db.calls.filter((c) => c[0] === "prescriptions.eq" && (c[1] as unknown[])[0] === "doctor_profile_id");
       expect(eqCalls.length).toBeGreaterThan(0);
-      expect((eqCalls[0]![1] as any)[1]).toBe(doctorId);
+      expect((eqCalls[0]![1] as unknown[])[1]).toBe(doctorId);
+    });
+
+    it("AUTH-RX-01: Authorized doctor creates a prescription successfully", async () => {
+      const db = createClinicalDbMock({
+        role: "DOCTOR",
+        existingConsultation: false,
+        existingPrescription: false,
+      });
+
+      const res = await getOrCreatePrescriptionForAppointment(
+        db,
+        userId,
+        clinicId,
+        appointmentId
+      );
+
+      expect(res.consultation).toBeDefined();
+      expect(res.prescription).toBeDefined();
+      expect(res.prescription.doctor_profile_id).toBe(doctorId);
+      expect(res.prescription.status).toBe("ACTIVE");
+    });
+
+    it("AUTH-RX-02: Unauthorized doctor cannot create a prescription for an appointment assigned to another doctor", async () => {
+      const otherDoctorId = "99999999-0000-4000-8000-000000000000";
+      const db = createClinicalDbMock({
+        role: "DOCTOR",
+        appointmentDoctorProfileId: otherDoctorId,
+      });
+
+      await expect(
+        getOrCreatePrescriptionForAppointment(db, userId, clinicId, appointmentId)
+      ).rejects.toThrow("Unauthorized: Doctor can only initialize prescriptions for their own assigned appointments.");
+    });
+
+    it("AUTH-RX-03: Doctor from another clinic cannot create a prescription (cross-clinic denial)", async () => {
+      const db = createClinicalDbMock({
+        role: "PATIENT",
+      });
+
+      await expect(
+        getOrCreatePrescriptionForAppointment(db, userId, clinicId, appointmentId)
+      ).rejects.toThrow("Access is unavailable for this clinic.");
+    });
+
+    it("AUTH-RX-04: Staff role cannot create or initialize prescriptions", async () => {
+      const db = createClinicalDbMock({
+        role: "STAFF",
+      });
+
+      await expect(
+        getOrCreatePrescriptionForAppointment(db, staffUserId, clinicId, appointmentId)
+      ).rejects.toThrow("Access is unavailable for this clinic.");
+    });
+
+    it("AUTH-RX-05: Patient cannot create or initialize prescriptions", async () => {
+      const db = createClinicalDbMock({
+        role: "PATIENT",
+      });
+
+      await expect(
+        getOrCreatePrescriptionForAppointment(db, "patient-user-uuid", clinicId, appointmentId)
+      ).rejects.toThrow("Access is unavailable for this clinic.");
+    });
+
+    it("AUTH-RX-06: Existing prescription is reused rather than duplicated", async () => {
+      const db = createClinicalDbMock({
+        role: "DOCTOR",
+        existingConsultation: true,
+        existingPrescription: true,
+      });
+
+      const res = await getOrCreatePrescriptionForAppointment(
+        db,
+        userId,
+        clinicId,
+        appointmentId
+      );
+
+      expect(res.prescription.id).toBe(prescriptionId);
+      expect(res.consultation.id).toBe(consultationId);
+      expect(db.insertedRows["prescriptions"]).toBeUndefined();
+    });
+
+    it("AUTH-VITALS-01: Staff saves triage vitals without creating any prescription records", async () => {
+      const db = createClinicalDbMock({
+        role: "STAFF",
+        existingConsultation: false,
+        existingPrescription: false,
+        existingVitals: false,
+      });
+
+      const vitals = await recordAppointmentVitals(
+        db,
+        staffUserId,
+        clinicId,
+        appointmentId,
+        {
+          systolic_bp: 118,
+          diastolic_bp: 78,
+          heart_rate: 70,
+          temperature: 98.4,
+          notes: "Patient checked in and seated in waiting area.",
+        }
+      );
+
+      expect(vitals).toBeDefined();
+      expect(db.insertedRows["vitals"]).toBeDefined();
+      expect(db.insertedRows["vitals"]![0]!["consultation_id"]).toBeNull();
+      // Crucial: No prescription or consultation row was inserted by Staff
+      expect(db.insertedRows["prescriptions"]).toBeUndefined();
+      expect(db.insertedRows["consultations"]).toBeUndefined();
+    });
+
+    it("AUTH-VITALS-02: Staff reading clinical context before doctor starts consultation does not create a prescription", async () => {
+      const db = createClinicalDbMock({
+        role: "STAFF",
+        existingConsultation: false,
+        existingPrescription: false,
+        existingVitals: true,
+      });
+
+      const ctx = await getAppointmentClinicalContext(
+        db,
+        staffUserId,
+        clinicId,
+        appointmentId
+      );
+
+      expect(ctx.consultation).toBeNull();
+      expect(ctx.prescription).toBeNull();
+      expect(ctx.medications).toEqual([]);
+      expect(ctx.vitals).toBeDefined();
+      expect(ctx.vitals?.blood_pressure_systolic).toBe(120);
+      expect(db.insertedRows["prescriptions"]).toBeUndefined();
     });
 
     it("SEC-03: Clinic Owner retains access to clinical records across all doctors", async () => {
@@ -984,8 +1161,8 @@ describe("CAREFLOW AI — Doctor Consultation & e-Prescription Clinical Workflow
       // Verify RPC was called with correct parameters
       const rpcCalls = db.calls.filter((c) => c[0] === "rpc.record_invoice_payment");
       expect(rpcCalls.length).toBe(1);
-      expect((rpcCalls[0]![1] as any)[0].p_amount).toBe(300);
-      expect((rpcCalls[0]![1] as any)[0].p_reference).toBe("UPI-TXN-ATOMIC-1");
+      expect((rpcCalls[0]![1] as Array<{ p_amount?: number }>)[0]!.p_amount).toBe(300);
+      expect((rpcCalls[0]![1] as Array<{ p_reference?: string }>)[0]!.p_reference).toBe("UPI-TXN-ATOMIC-1");
 
       // Verify NO direct REST payments.insert occurred
       const directPaymentInserts = db.calls.filter((c) => c[0] === "payments.insert");

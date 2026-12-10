@@ -55,7 +55,20 @@ function makeMockSupabase(options: MockDbOptions = {}) {
     let pendingUpdate: Record<string, unknown> | null = null;
     let hasLimit = false;
 
-    const chain: Record<string, any> = {
+    interface MockQueueChain {
+      select: ReturnType<typeof vi.fn>;
+      eq: ReturnType<typeof vi.fn>;
+      in: ReturnType<typeof vi.fn>;
+      order: ReturnType<typeof vi.fn>;
+      limit: ReturnType<typeof vi.fn>;
+      insert: ReturnType<typeof vi.fn>;
+      update: ReturnType<typeof vi.fn>;
+      maybeSingle?: () => Promise<{ data: unknown; error: null }>;
+      single?: () => Promise<{ data: unknown; error: null }>;
+      [key: string]: unknown;
+    }
+
+    const chain: MockQueueChain = {
       select: vi.fn((...args) => {
         calls.push([`${table}.select`, args]);
         return chain;

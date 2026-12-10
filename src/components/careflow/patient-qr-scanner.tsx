@@ -142,9 +142,7 @@ export function PatientQrScanner({
       setStatusMessage("");
 
       // Initialize BarcodeDetector if available in browser
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const hasBarcodeDetector = typeof window !== "undefined" && "BarcodeDetector" in window;
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const detector = hasBarcodeDetector
         ? // eslint-disable-next-line @typescript-eslint/no-explicit-any
           new (window as any).BarcodeDetector({ formats: ["qr_code"] })

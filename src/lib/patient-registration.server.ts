@@ -11,14 +11,17 @@ import {
 
 type Client = SupabaseClient<Database>;
 
-// In-memory sliding window rate limiter for public abuse protection
+// In-memory sliding window rate limiter for public abuse protection.
+// NOTE: Runs inside single Cloudflare Worker isolate memory; does NOT provide
+// cross-isolate shared distributed rate limiting without Cloudflare KV / Durable Objects / Rate Limiting binding.
 interface RateLimitBucket {
   count: number;
   resetAt: number;
 }
 const rateLimitStore = new Map<string, RateLimitBucket>();
 
-// In-flight concurrency lock to serialize simultaneous submissions for the same email & clinic
+// Single-isolate in-flight concurrency guard to serialize simultaneous submissions
+// for the same email & clinic within an isolate.
 const inFlightRegistrations = new Set<string>();
 
 /**
@@ -153,7 +156,8 @@ export async function getPublicClinicInfo(clinicId: string): Promise<PublicClini
 
   // 3. Subscription & trial check (must have an active plan or running trial)
   const now = Date.now();
-  const hasActivePlan = (subRes.data || []).some((item: any) => {
+  type SubLinkRow = { subscription?: { status?: string | null; trial_end_date?: string | null } | { status?: string | null; trial_end_date?: string | null }[] | null };
+  const hasActivePlan = (subRes.data || []).some((item: SubLinkRow) => {
     const sub = Array.isArray(item.subscription) ? item.subscription[0] : item.subscription;
     if (!sub) return false;
     if (sub.status === "ACTIVE") return true;
@@ -301,7 +305,16 @@ export async function registerPatientSelf(
     // Never uses a default shared password like Patient@1234.
     try {
       const displayName = `${input.first_name} ${input.last_name || ""}`.trim();
-      const { data: linkData, error: linkError } = await (db as any).auth.admin.generateLink({
+      const { data: linkData, error: linkError } = await (db as unknown as {
+      auth: {
+        admin: {
+          generateLink: (opts: Record<string, unknown>) => Promise<{
+            data: { user?: { id: string; email_confirmed_at?: string | null; confirmed_at?: string | null; user_metadata?: { registration_patient_id?: string; registration_clinic_id?: string } } | null; properties?: { action_link?: string; hashed_token?: string } | null } | null;
+            error: { message: string; status?: number } | null;
+          }>;
+        };
+      };
+    }).auth.admin.generateLink({
         type: "invite",
         email: cleanEmail,
         options: {
@@ -347,7 +360,7 @@ export async function registerPatientSelf(
       const authUser = linkData?.user;
       if (authUser && (authUser.email_confirmed_at || authUser.confirmed_at)) {
         try {
-          await (db as any).auth.admin.updateUserById(authUser.id, {
+          await (db as unknown as { auth: { admin: { updateUserById: (id: string, attrs: Record<string, unknown>) => Promise<unknown> } } }).auth.admin.updateUserById(authUser.id, {
             user_metadata: {
               ...(authUser.user_metadata || {}),
               registration_patient_id: newPatient.id,
@@ -382,7 +395,7 @@ export async function registerPatientSelf(
       // Ensure user metadata is up to date on unconfirmed auth user
       if (authUser?.id) {
         try {
-          await (db as any).auth.admin.updateUserById(authUser.id, {
+          await (db as unknown as { auth: { admin: { updateUserById: (id: string, attrs: Record<string, unknown>) => Promise<unknown> } } }).auth.admin.updateUserById(authUser.id, {
             user_metadata: {
               ...(authUser.user_metadata || {}),
               registration_patient_id: newPatient.id,
@@ -412,7 +425,7 @@ export async function registerPatientSelf(
           email: cleanEmail,
           message: `Registration successful! We have sent an activation link to your email from ${clinicInfo.displayName}. Please check your inbox and follow the instructions to set your password and access your care portal.`,
         };
-      } catch (deliveryErr: any) {
+      } catch (deliveryErr: unknown) {
         // Email delivery failure: DO NOT delete the patient record!
         // Preserve audit integrity and allow the user to resend activation link.
         const deliveryMsg = deliveryErr instanceof Error ? deliveryErr.message : "Email delivery failed";
@@ -503,7 +516,16 @@ export async function resendPatientActivation(
   if (patient && !patient.user_id) {
     const displayName = `${patient.first_name} ${patient.last_name || ""}`.trim();
     try {
-      const { data: linkData, error: linkError } = await (db as any).auth.admin.generateLink({
+      const { data: linkData, error: linkError } = await (db as unknown as {
+      auth: {
+        admin: {
+          generateLink: (opts: Record<string, unknown>) => Promise<{
+            data: { user?: { id: string; email_confirmed_at?: string | null; confirmed_at?: string | null; user_metadata?: { registration_patient_id?: string; registration_clinic_id?: string } } | null; properties?: { action_link?: string; hashed_token?: string } | null } | null;
+            error: { message: string; status?: number } | null;
+          }>;
+        };
+      };
+    }).auth.admin.generateLink({
         type: "invite",
         email: cleanEmail,
         options: {
@@ -554,7 +576,7 @@ export async function resendPatientActivation(
       // Synchronize metadata if auth user exists
       if (linkData.user?.id) {
         try {
-          await (db as any).auth.admin.updateUserById(linkData.user.id, {
+          await (db as unknown as { auth: { admin: { updateUserById: (id: string, attrs: Record<string, unknown>) => Promise<unknown> } } }).auth.admin.updateUserById(linkData.user.id, {
             user_metadata: {
               ...(linkData.user.user_metadata || {}),
               registration_patient_id: patient.id,
@@ -575,7 +597,8 @@ export async function resendPatientActivation(
         patientName: displayName,
         actionLink: linkData.properties.action_link,
       });
-    } catch (err: any) {
+    } catch (errRaw: unknown) {
+    const err = errRaw as { message?: string; status?: number };
       const errMessage = (err?.message || "").toLowerCase();
       const isRateLimited =
         err?.status === 429 ||
@@ -699,9 +722,18 @@ export async function linkVerifiedPatientAccount(
 
   // 1. Verify email ownership using trusted server-side Auth data
   // NEVER trust email passed by the client or unverified claims
-  let user: any = null;
+  let user: { id: string; email?: string | null; email_confirmed_at?: string | null; confirmed_at?: string | null; user_metadata?: { registration_patient_id?: string; registration_clinic_id?: string } } | null = null;
   try {
-    const { data: userData, error: userError } = await (db as any).auth.admin.getUserById(userId);
+    const { data: userData, error: userError } = await (db as unknown as {
+      auth: {
+        admin: {
+          getUserById: (id: string) => Promise<{
+            data: { user?: { id: string; email?: string | null; email_confirmed_at?: string | null; confirmed_at?: string | null; user_metadata?: { registration_patient_id?: string; registration_clinic_id?: string } } | null } | null;
+            error: { message: string; status?: number } | null;
+          }>;
+        };
+      };
+    }).auth.admin.getUserById(userId);
     if (userError || !userData?.user) {
       return { linkedCount: 0 };
     }

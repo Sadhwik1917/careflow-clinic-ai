@@ -10,47 +10,96 @@ import {
 } from "@/lib/qr-payload";
 
 // Setup state for mocks
-let mockClinicData: any = null;
-let mockVerificationData: any = { status: "APPROVED" };
-let mockSubscriptionClinicsData: any = [
+type MockRow = {
+  id?: string;
+  user_id?: string | null;
+  email?: string | null;
+  status?: string;
+  type?: string;
+  clinic_id?: string;
+  first_name?: string;
+  last_name?: string;
+  redirectTo?: string;
+  user_metadata?: {
+    display_name?: string;
+    registration_patient_id?: string;
+    registration_clinic_id?: string;
+    [key: string]: unknown;
+  };
+  event_type?: string;
+  created_at?: string;
+  connected?: boolean;
+  senderEmail?: string;
+  options?: {
+    data?: {
+      display_name?: string;
+      registration_patient_id?: string;
+      registration_clinic_id?: string;
+      [key: string]: unknown;
+    };
+    [key: string]: unknown;
+  };
+  attributes?: {
+    user_metadata?: {
+      registration_patient_id?: string;
+      registration_clinic_id?: string;
+      [key: string]: unknown;
+    };
+    [key: string]: unknown;
+  };
+  recipientEmail?: string;
+  clinicId?: string;
+  clinicName?: string;
+  actionLink?: string;
+  data?: { user_id?: string | null; [key: string]: unknown };
+  action?: string;
+  metadata?: Record<string, unknown>;
+  registration_number?: unknown;
+  owner_user_id?: unknown;
+  subscription?: unknown;
+  [key: string]: unknown;
+};
+let mockClinicData: MockRow | null = null;
+let mockVerificationData: MockRow | null = { status: "APPROVED" };
+let mockSubscriptionClinicsData: MockRow[] = [
   { subscription: { status: "ACTIVE", trial_end_date: null } },
 ];
-let mockVerificationEventsData: any = [{ event_type: "APPROVED", created_at: "2026-10-29T00:00:00Z" }];
-let mockClinicReverificationsData: any = null;
+let mockVerificationEventsData: MockRow[] = [{ event_type: "APPROVED", created_at: "2026-10-29T00:00:00Z" }];
+let mockClinicReverificationsData: MockRow | null = null;
 
-let mockExistingPatient: any = null;
-let mockInsertedPatient: any = null;
-let mockInviteError: any = null;
-let mockGenerateLinkError: any = null;
-let mockGenerateLinkUser: any = null;
+let mockExistingPatient: MockRow | null = null;
+let mockInsertedPatient: MockRow | null = null;
+let mockInviteError: { message: string } | null = null;
+let mockGenerateLinkError: { message: string; status?: number } | null = null;
+let mockGenerateLinkUser: MockRow | null = null;
 let mockUserAlreadyConfirmed = false;
-let mockUnlinkedPatients: any[] = [];
-let mockExistingMember: any = null;
-let mockProfile: any = null;
-let mockAuthUser: any = null;
-let mockTargetPatient: any = null;
-let mockAlreadyLinkedClinicPatient: any = null;
+let mockUnlinkedPatients: MockRow[] = [];
+const mockExistingMember: MockRow | null = null;
+let mockProfile: MockRow | null = null;
+let mockAuthUser: MockRow | null = null;
+let mockTargetPatient: MockRow | null = null;
+let mockAlreadyLinkedClinicPatient: MockRow | null = null;
 let mockAtomicClaimSuccess = true;
-const auditLogs: any[] = [];
-const memberInserts: any[] = [];
-const patientUpdates: any[] = [];
-const patientDeletes: any[] = [];
-let inviteCalls: any[] = [];
-let generateLinkCalls: any[] = [];
-let updateUserCalls: any[] = [];
-let gmailSendCalls: any[] = [];
-let mockGmailStatus: any = { connected: true, status: "CONNECTED", senderEmail: "clinic@gmail.com" };
-let mockGmailSendError: any = null;
+const auditLogs: MockRow[] = [];
+const memberInserts: MockRow[] = [];
+const patientUpdates: MockRow[] = [];
+const patientDeletes: MockRow[] = [];
+let inviteCalls: MockRow[] = [];
+let generateLinkCalls: MockRow[] = [];
+let updateUserCalls: MockRow[] = [];
+let gmailSendCalls: MockRow[] = [];
+let mockGmailStatus: MockRow = { connected: true, status: "CONNECTED", senderEmail: "clinic@gmail.com" };
+let mockGmailSendError: { message: string } | null = null;
 
 const mockDb = {
   from: (table: string) => {
-    const filters: Record<string, any> = {};
+    const filters: Record<string, unknown> = {};
     let isUpdate = false;
-    let updatePayload: any = null;
+    let updatePayload: MockRow | null = null;
 
-    const chain: any = {
+    const chain: Record<string, unknown> = {
       select: vi.fn(() => chain),
-      insert: vi.fn((data: any) => {
+      insert: vi.fn((data: MockRow) => {
         if (table === "patients") {
           mockInsertedPatient = { id: "new-patient-uuid", ...data };
         }
@@ -62,7 +111,7 @@ const mockDb = {
         }
         return chain;
       }),
-      update: vi.fn((data: any) => {
+      update: vi.fn((data: MockRow) => {
         isUpdate = true;
         updatePayload = data;
         return chain;
@@ -73,15 +122,15 @@ const mockDb = {
         }
         return chain;
       }),
-      eq: vi.fn((col: string, val: any) => {
+      eq: vi.fn((col: string, val: unknown) => {
         filters[col] = val;
         return chain;
       }),
-      ilike: vi.fn((col: string, val: any) => {
+      ilike: vi.fn((col: string, val: unknown) => {
         filters[col] = val;
         return chain;
       }),
-      is: vi.fn((col: string, val: any) => {
+      is: vi.fn((col: string, val: unknown) => {
         filters[col] = val;
         return chain;
       }),
@@ -106,7 +155,7 @@ const mockDb = {
         }
         if (table === "patients") {
           if (isUpdate) {
-            patientUpdates.push({ filters: { ...filters }, data: updatePayload });
+            patientUpdates.push({ filters: { ...filters }, data: updatePayload ?? {} });
             if (!mockAtomicClaimSuccess) {
               return { data: null, error: null }; // Simulate concurrent race condition
             }
@@ -129,7 +178,7 @@ const mockDb = {
             if (mockTargetPatient) {
               return { data: mockTargetPatient, error: null };
             }
-            if (mockInsertedPatient && mockInsertedPatient.id === filters["id"]) {
+            if (mockInsertedPatient && mockInsertedPatient!.id === filters["id"]) {
               return { data: mockInsertedPatient, error: null };
             }
             const found = mockUnlinkedPatients.find(p => p.id === filters["id"]);
@@ -147,11 +196,11 @@ const mockDb = {
         }
         return { data: null, error: null };
       }),
-      then: (resolve: any) => {
+      then: (resolve: (val: unknown) => unknown) => {
         if (table === "patients") {
           let list = [...mockUnlinkedPatients];
           if (filters["email"]) {
-            list = list.filter(p => p.email?.toLowerCase() === filters["email"].toLowerCase());
+            list = list.filter(p => p.email?.toLowerCase() === String(filters["email"]).toLowerCase());
           }
           if (filters["user_id"] === null) {
             list = list.filter(p => !p.user_id);
@@ -180,7 +229,7 @@ const mockDb = {
         }
         return { data: { user: null }, error: new Error("User not found") };
       }),
-      generateLink: vi.fn(async (params: any) => {
+      generateLink: vi.fn(async (params: MockRow) => {
         generateLinkCalls.push(params);
         if (mockGenerateLinkError) {
           return { data: null, error: mockGenerateLinkError };
@@ -188,7 +237,7 @@ const mockDb = {
         return {
           data: {
             properties: {
-              action_link: `https://test-project.supabase.co/auth/v1/verify?token=test-token-123&type=${params.type}&redirect_to=${encodeURIComponent(params.options?.redirectTo || "")}`,
+              action_link: `https://test-project.supabase.co/auth/v1/verify?token=test-token-123&type=${params.type}&redirect_to=${encodeURIComponent(String(params.options?.["redirectTo"] || ""))}`,
               email_otp: "123456",
               hashed_token: "test-token-123",
               verification_type: params.type,
@@ -203,7 +252,7 @@ const mockDb = {
           error: null,
         };
       }),
-      updateUserById: vi.fn(async (userId: string, attributes: any) => {
+      updateUserById: vi.fn(async (userId: string, attributes: MockRow) => {
         updateUserCalls.push({ userId, attributes });
         return {
           data: {
@@ -215,7 +264,7 @@ const mockDb = {
           error: null,
         };
       }),
-      inviteUserByEmail: vi.fn(async (email: string, options: any) => {
+      inviteUserByEmail: vi.fn(async (email: string, options: MockRow) => {
         inviteCalls.push({ email, options });
         if (mockInviteError) {
           return { data: null, error: mockInviteError };
@@ -234,7 +283,7 @@ vi.mock("@/lib/gmail.server", () => ({
   getClinicGmailStatus: vi.fn(async (clinicId: string) => {
     return mockGmailStatus;
   }),
-  sendPatientActivationEmail: vi.fn(async (params: any) => {
+  sendPatientActivationEmail: vi.fn(async (params: MockRow) => {
     gmailSendCalls.push(params);
     if (!mockGmailStatus.connected) {
       throw new Error(
@@ -406,7 +455,7 @@ describe("Server-Side Clinic Identification & Operational Security (Regression S
   });
 
   it("rejects inactive clinics", async () => {
-    mockClinicData.status = "INACTIVE";
+    mockClinicData!.status = "INACTIVE";
     await expect(getPublicClinicInfo(clinicId)).rejects.toThrow("unavailable");
   });
 
@@ -462,9 +511,9 @@ describe("Server-Side Clinic Identification & Operational Security (Regression S
       phone: "+91 33 2222 3333",
     });
     // Ensure no sensitive or private clinic metadata
-    expect((info as any).registration_number).toBeUndefined();
-    expect((info as any).owner_user_id).toBeUndefined();
-    expect((info as any).subscription).toBeUndefined();
+    expect((info as unknown as MockRow)["registration_number"]).toBeUndefined();
+    expect((info as unknown as MockRow)["owner_user_id"]).toBeUndefined();
+    expect((info as unknown as MockRow)["subscription"]).toBeUndefined();
   });
 });
 
@@ -514,27 +563,27 @@ describe("Patient Self-Registration Execution & Invitation Consistency", () => {
 
     // Verify patient was inserted with user_id = null
     expect(mockInsertedPatient).not.toBeNull();
-    expect(mockInsertedPatient.clinic_id).toBe(clinicId);
-    expect(mockInsertedPatient.user_id).toBeNull();
-    expect(mockInsertedPatient.first_name).toBe("Anita");
-    expect(mockInsertedPatient.last_name).toBe("Sharma");
-    expect(mockInsertedPatient.email).toBe("anita.sharma@example.com");
-    expect(mockInsertedPatient.status).toBe("ACTIVE");
+    expect(mockInsertedPatient!.clinic_id).toBe(clinicId);
+    expect(mockInsertedPatient!.user_id).toBeNull();
+    expect(mockInsertedPatient!.first_name).toBe("Anita");
+    expect(mockInsertedPatient!.last_name).toBe("Sharma");
+    expect(mockInsertedPatient!.email).toBe("anita.sharma@example.com");
+    expect(mockInsertedPatient!.status).toBe("ACTIVE");
 
     // Verify Supabase generateLink was called with specific registration metadata binding
     expect(generateLinkCalls).toHaveLength(1);
-    expect(generateLinkCalls[0].email).toBe("anita.sharma@example.com");
-    expect(generateLinkCalls[0].options.redirectTo).toBe("https://careflow.ai/reset-password");
-    expect(generateLinkCalls[0].options.data.display_name).toBe("Anita Sharma");
-    expect(generateLinkCalls[0].options.data.registration_patient_id).toBe("new-patient-uuid");
-    expect(generateLinkCalls[0].options.data.registration_clinic_id).toBe(clinicId);
+    expect(generateLinkCalls[0]!.email).toBe("anita.sharma@example.com");
+    expect(generateLinkCalls[0]!.options!["redirectTo"]).toBe("https://careflow.ai/reset-password");
+    expect(generateLinkCalls[0]!.options!.data!.display_name).toBe("Anita Sharma");
+    expect(generateLinkCalls[0]!.options!.data!.registration_patient_id).toBe("new-patient-uuid");
+    expect(generateLinkCalls[0]!.options!.data!.registration_clinic_id).toBe(clinicId);
 
     // Verify Gmail API was used to deliver the email
     expect(gmailSendCalls).toHaveLength(1);
-    expect(gmailSendCalls[0].recipientEmail).toBe("anita.sharma@example.com");
-    expect(gmailSendCalls[0].clinicId).toBe(clinicId);
-    expect(gmailSendCalls[0].clinicName).toBe("Apollo City Clinic");
-    expect(gmailSendCalls[0].actionLink).toContain("https://test-project.supabase.co/auth/v1/verify");
+    expect(gmailSendCalls[0]!.recipientEmail).toBe("anita.sharma@example.com");
+    expect(gmailSendCalls[0]!.clinicId).toBe(clinicId);
+    expect(gmailSendCalls[0]!.clinicName).toBe("Apollo City Clinic");
+    expect(gmailSendCalls[0]!.actionLink).toContain("https://test-project.supabase.co/auth/v1/verify");
   });
 
   it("prevents duplicate registration when email is already registered and linked", async () => {
@@ -580,7 +629,7 @@ describe("Patient Self-Registration Execution & Invitation Consistency", () => {
 
     // Patient record was created and preserved, unlinked until authenticated login
     expect(mockInsertedPatient).not.toBeNull();
-    expect(mockInsertedPatient.user_id).toBeNull();
+    expect(mockInsertedPatient!.user_id).toBeNull();
     expect(patientDeletes).toHaveLength(0);
   });
 
@@ -592,8 +641,8 @@ describe("Patient Self-Registration Execution & Invitation Consistency", () => {
     expect(res.message).toContain("already have an existing CAREFLOW account");
 
     expect(updateUserCalls).toHaveLength(1);
-    expect(updateUserCalls[0].attributes.user_metadata.registration_patient_id).toBe("new-patient-uuid");
-    expect(updateUserCalls[0].attributes.user_metadata.registration_clinic_id).toBe(clinicId);
+    expect(updateUserCalls[0]!.attributes!.user_metadata!.registration_patient_id).toBe("new-patient-uuid");
+    expect(updateUserCalls[0]!.attributes!.user_metadata!.registration_clinic_id).toBe(clinicId);
   });
 
   it("retains inserted patient record and returns CREATED_INVITE_PENDING when activation link generation fails", async () => {
@@ -605,7 +654,7 @@ describe("Patient Self-Registration Execution & Invitation Consistency", () => {
     expect(res.status).toBe("CREATED_INVITE_PENDING");
     expect(res.message).toContain("Resend email activation link");
     expect(mockInsertedPatient).not.toBeNull();
-    expect(mockInsertedPatient.user_id).toBeNull();
+    expect(mockInsertedPatient!.user_id).toBeNull();
     expect(patientDeletes).toHaveLength(0);
     expect(gmailSendCalls).toHaveLength(0);
   });
@@ -619,7 +668,7 @@ describe("Patient Self-Registration Execution & Invitation Consistency", () => {
     expect(res.status).toBe("CREATED_INVITE_PENDING");
     expect(res.message).toContain("Gmail sending quota exceeded");
     expect(mockInsertedPatient).not.toBeNull();
-    expect(mockInsertedPatient.user_id).toBeNull();
+    expect(mockInsertedPatient!.user_id).toBeNull();
     expect(patientDeletes).toHaveLength(0);
   });
 
@@ -631,7 +680,7 @@ describe("Patient Self-Registration Execution & Invitation Consistency", () => {
     expect(res.status).toBe("CREATED_INVITE_PENDING");
     expect(res.message).toContain("Clinic Gmail account is not connected");
     expect(mockInsertedPatient).not.toBeNull();
-    expect(mockInsertedPatient.user_id).toBeNull();
+    expect(mockInsertedPatient!.user_id).toBeNull();
   });
 });
 
@@ -682,9 +731,9 @@ describe("Resend Patient Activation & Anti-Enumeration", () => {
     expect(res.status).toBe("REQUESTED");
     expect(res.message).toContain("If an unactivated patient registration exists");
     expect(generateLinkCalls).toHaveLength(1);
-    expect(generateLinkCalls[0].email).toBe("anita.sharma@example.com");
+    expect(generateLinkCalls[0]!.email).toBe("anita.sharma@example.com");
     expect(gmailSendCalls).toHaveLength(1);
-    expect(gmailSendCalls[0].recipientEmail).toBe("anita.sharma@example.com");
+    expect(gmailSendCalls[0]!.recipientEmail).toBe("anita.sharma@example.com");
   });
 
   it("returns truthful error when clinic Gmail is disconnected", async () => {
@@ -919,7 +968,7 @@ describe("Verified Patient Account Linking & Tenant Isolation (Harden Review)", 
     expect(result.linkedCount).toBe(1);
 
     expect(patientUpdates).toHaveLength(1);
-    expect(patientUpdates[0].data.user_id).toBe(patientUserId);
+    expect(patientUpdates[0]!.data!.user_id).toBe(patientUserId);
     expect(memberInserts).toHaveLength(1);
     expect(memberInserts[0]).toEqual({
       clinic_id: clinicId,
@@ -930,8 +979,8 @@ describe("Verified Patient Account Linking & Tenant Isolation (Harden Review)", 
     });
 
     expect(auditLogs).toHaveLength(1);
-    expect(auditLogs[0].action).toBe("PATIENT_LINKED");
-    expect(auditLogs[0].metadata).toEqual({ method: "SELF_REGISTRATION_VERIFIED" });
+    expect(auditLogs[0]!.action).toBe("PATIENT_LINKED");
+    expect(auditLogs[0]!.metadata).toEqual({ method: "SELF_REGISTRATION_VERIFIED" });
   });
 
   it("prevents claiming another patient's record if email does not match Auth", async () => {

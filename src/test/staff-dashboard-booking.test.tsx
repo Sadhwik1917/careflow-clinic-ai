@@ -38,7 +38,7 @@ vi.mock("@tanstack/react-start", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@tanstack/react-start")>();
   return {
     ...actual,
-    useServerFn: (fn: any) => {
+    useServerFn: (fn: unknown) => {
       if (fn === createClinicAppointment) return mockCreateAppointmentFn;
       return vi.fn();
     },
@@ -48,8 +48,11 @@ vi.mock("@tanstack/react-start", async (importOriginal) => {
 const clinicId = "clinic-staff-1111";
 const userId = "staff-user-2222";
 
-let mockAppointmentsData = {
-  rows: [] as any[],
+let mockAppointmentsData: {
+  rows: Array<Record<string, unknown>>;
+  count: number;
+} = {
+  rows: [],
   count: 0,
 };
 
@@ -84,7 +87,7 @@ const mockSlot = {
 };
 
 vi.mock("@/lib/appointment-queries", () => ({
-  appointmentsQuery: (_userId: string, clinicId: string, filters: any) => ({
+  appointmentsQuery: (_userId: string, clinicId: string, filters: Record<string, unknown>) => ({
     queryKey: ["appointments", clinicId, filters],
     queryFn: () => mockAppointmentsData,
   }),
@@ -96,11 +99,11 @@ vi.mock("@/lib/appointment-queries", () => ({
     queryKey: ["clinic-hours", clinicId],
     queryFn: () => ({ timezone: "Asia/Kolkata", working_hours: null }),
   }),
-  clinicQueueDoctorsQuery: (_userId: string, clinicId: string, filters: any) => ({
+  clinicQueueDoctorsQuery: (_userId: string, clinicId: string, filters: Record<string, unknown>) => ({
     queryKey: ["clinic-queue-doctors", clinicId, filters],
     queryFn: () => ({ rows: [mockDoctor], count: 1 }),
   }),
-  appointmentPatientsQuery: (_userId: string, clinicId: string, filters: any) => ({
+  appointmentPatientsQuery: (_userId: string, clinicId: string, filters: Record<string, unknown>) => ({
     queryKey: ["appointment-patients", clinicId, filters],
     queryFn: () => ({ rows: [mockPatient], count: 1 }),
   }),
@@ -166,7 +169,7 @@ describe("Staff Dashboard — Book Appointment Quick Action", () => {
     );
 
     const [headerBookBtn] = screen.getAllByRole("button", { name: /book appointment/i });
-    fireEvent.click(headerBookBtn);
+    fireEvent.click(headerBookBtn!);
 
     await waitFor(() => {
       expect(screen.getByText("Schedule New Appointment")).toBeDefined();
@@ -194,7 +197,7 @@ describe("Staff Dashboard — Book Appointment Quick Action", () => {
     const bookButtons = screen.getAllByRole("button", { name: /book appointment/i });
     // Empty state button is the second one
     const emptyStateBookBtn = bookButtons[1];
-    fireEvent.click(emptyStateBookBtn);
+    fireEvent.click(emptyStateBookBtn!);
 
     await waitFor(() => {
       expect(screen.getByText("Schedule New Appointment")).toBeDefined();
@@ -209,7 +212,7 @@ describe("Staff Dashboard — Book Appointment Quick Action", () => {
     );
 
     const [headerBookBtn] = screen.getAllByRole("button", { name: /book appointment/i });
-    fireEvent.click(headerBookBtn);
+    fireEvent.click(headerBookBtn!);
 
     await waitFor(() => {
       expect(screen.getByText("Schedule New Appointment")).toBeDefined();
@@ -234,7 +237,7 @@ describe("Staff Dashboard — Book Appointment Quick Action", () => {
 
     // Open booking modal
     const [headerBookBtn] = screen.getAllByRole("button", { name: /book appointment/i });
-    fireEvent.click(headerBookBtn);
+    fireEvent.click(headerBookBtn!);
 
     await waitFor(() => {
       expect(screen.getByText("Schedule New Appointment")).toBeDefined();

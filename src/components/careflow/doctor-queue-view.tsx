@@ -18,20 +18,8 @@ import {
   Play,
   RotateCcw,
   CheckCheck,
-  CalendarOff,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { StatusBadge, EmptyState, LoadingState } from "@/components/careflow/feedback";
 import { PageTitle } from "@/components/careflow/page-title";
 import { DatePicker } from "@/components/careflow/date-picker";
@@ -40,14 +28,11 @@ import { supabase } from "@/integrations/supabase/client";
 import {
   queueEntriesQuery,
   clinicHoursQuery,
-  doctorAvailabilityQuery,
 } from "@/lib/appointment-queries";
 import {
   transitionClinicQueue,
   callNextClinicPatient,
   consultClinicPatient,
-  setDoctorDailyAvailabilityFn,
-  requestDoctorLeaveFn,
 } from "@/lib/appointments.functions";
 import {
   formatQueueNumber,
@@ -77,8 +62,6 @@ export function DoctorQueueView({
   const transitionFn = useServerFn(transitionClinicQueue);
   const callNextFn = useServerFn(callNextClinicPatient);
   const consultFn = useServerFn(consultClinicPatient);
-  const setAvailabilityFn = useServerFn(setDoctorDailyAvailabilityFn);
-  const requestLeaveFn = useServerFn(requestDoctorLeaveFn);
 
   // Clinic metadata for timezone
   const { data: clinicHoursData } = useQuery(clinicHoursQuery(userId, clinicId));
@@ -96,11 +79,6 @@ export function DoctorQueueView({
   // Consultation Note State for Active Patient
   const [assessment, setAssessment] = useState<string>("");
   const [clinicalNotes, setClinicalNotes] = useState<string>("");
-
-  // Leave Request Dialog State
-  const [showLeaveDialog, setShowLeaveDialog] = useState<boolean>(false);
-  const [leaveDate, setLeaveDate] = useState<string>(todayStr);
-  const [leaveReason, setLeaveReason] = useState<string>("");
 
   // Query Doctor's Queue
   const { data: queueData, isLoading } = useQuery(
@@ -153,8 +131,12 @@ export function DoctorQueueView({
         },
       });
     },
-    onSuccess: (_, vars) => {
-      toast.success(`Patient marked as ${queueStatusLabel[vars.newStatus]}`);
+    onSuccess: (res, vars) => {
+      if (vars.newStatus === "CALLED" && res?.queue_number) {
+        toast.success(`Called patient Queue #${formatQueueNumber(res.queue_number)}`);
+      } else {
+        toast.success(`Patient marked as ${queueStatusLabel[vars.newStatus]}`);
+      }
       if (vars.newStatus === "COMPLETED") {
         setAssessment("");
         setClinicalNotes("");
@@ -224,52 +206,6 @@ export function DoctorQueueView({
     },
   });
 
-  // Doctor Daily Availability (Available / Busy)
-  const [dailyStatus, setDailyStatus] = useState<"AVAILABLE" | "BUSY">("AVAILABLE");
-
-  const toggleAvailabilityMutation = useMutation({
-    mutationFn: async (status: "AVAILABLE" | "BUSY") => {
-      return setAvailabilityFn({
-        data: {
-          clinicId,
-          doctorProfileId: "00000000-0000-0000-0000-000000000000",
-          date: selectedDate,
-          status,
-        },
-      });
-    },
-    onSuccess: (res) => {
-      setDailyStatus(res.status);
-      toast.success(`You are now marked ${res.status} for ${res.date}.`);
-      qc.invalidateQueries({ queryKey: ["doctor-availability", clinicId] });
-    },
-    onError: (err: Error) => {
-      toast.error(err.message || "Could not update availability.");
-    },
-  });
-
-  const requestLeaveMutation = useMutation({
-    mutationFn: async () => {
-      return requestLeaveFn({
-        data: {
-          clinicId,
-          doctorProfileId: "00000000-0000-0000-0000-000000000000",
-          date: leaveDate,
-          reason: leaveReason || null,
-        },
-      });
-    },
-    onSuccess: () => {
-      toast.success(`Leave request submitted for ${leaveDate}.`);
-      setShowLeaveDialog(false);
-      setLeaveReason("");
-      qc.invalidateQueries({ queryKey: ["doctor-availability", clinicId] });
-    },
-    onError: (err: Error) => {
-      toast.error(err.message || "Could not submit leave request.");
-    },
-  });
-
   const queueEntries = queueData ?? [];
 
   // Phase 11 Fix: Strict grouping by queue status
@@ -288,67 +224,13 @@ export function DoctorQueueView({
           title={title}
           description={description}
         />
-        <div className="flex items-center gap-3">
-          <div className="w-52">
-            <DatePicker
-              value={selectedDate}
-              onChange={(d) => setSelectedDate(d)}
-              timeZone={timeZone}
-              placeholder="Select date"
-            />
-          </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setShowLeaveDialog(true)}
-            className="h-9 gap-1.5 text-xs"
-          >
-            <CalendarOff className="size-3.5" />
-            Apply Leave
-          </Button>
-        </div>
-      </div>
-
-      {/* Doctor Daily Availability Bar (Available / Busy) */}
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border bg-card p-4">
-        <div className="flex items-center gap-3">
-          <div className="flex size-9 items-center justify-center rounded-full bg-primary/10 text-primary">
-            <Stethoscope className="size-5" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="font-semibold text-sm text-foreground">
-                Daily Appointment Availability ({selectedDate}):
-              </span>
-              <StatusBadge tone={dailyStatus === "AVAILABLE" ? "success" : "warning"}>
-                {dailyStatus === "AVAILABLE" ? "Available for Bookings" : "Marked Busy"}
-              </StatusBadge>
-            </div>
-            <p className="text-xs text-muted-foreground mt-0.5">
-              This daily setting controls slot booking eligibility without changing your clinic membership status.
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <Button
-            size="sm"
-            variant={dailyStatus === "AVAILABLE" ? "default" : "outline"}
-            disabled={toggleAvailabilityMutation.isPending || dailyStatus === "AVAILABLE"}
-            onClick={() => toggleAvailabilityMutation.mutate("AVAILABLE")}
-            className="h-8 text-xs"
-          >
-            Mark Available
-          </Button>
-          <Button
-            size="sm"
-            variant={dailyStatus === "BUSY" ? "destructive" : "outline"}
-            disabled={toggleAvailabilityMutation.isPending || dailyStatus === "BUSY"}
-            onClick={() => toggleAvailabilityMutation.mutate("BUSY")}
-            className="h-8 text-xs"
-          >
-            Mark Busy
-          </Button>
+        <div className="w-52">
+          <DatePicker
+            value={selectedDate}
+            onChange={(d) => setSelectedDate(d)}
+            timeZone={timeZone}
+            placeholder="Select date"
+          />
         </div>
       </div>
 
@@ -513,11 +395,20 @@ export function DoctorQueueView({
           </p>
           <Button
             size="lg"
-            disabled={waitingPatients.length === 0 || callNextMutation.isPending}
-            onClick={() => callNextMutation.mutate()}
+            disabled={!nextPatient || transitionMutation.isPending || Boolean(inConsultationPatient) || Boolean(calledPatient)}
+            onClick={() => {
+              if (!nextPatient) {
+                toast.info("No waiting patients in your queue.");
+                return;
+              }
+              transitionMutation.mutate({
+                queueEntryId: nextPatient.id,
+                newStatus: "CALLED",
+              });
+            }}
             className="mt-5 gap-2"
           >
-            {callNextMutation.isPending ? (
+            {transitionMutation.isPending ? (
               <Loader2 className="size-4 animate-spin" />
             ) : (
               <ArrowRight className="size-4" />
@@ -679,54 +570,6 @@ export function DoctorQueueView({
         </div>
       )}
 
-      {/* Apply Planned Leave Dialog */}
-      <Dialog open={showLeaveDialog} onOpenChange={setShowLeaveDialog}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>Apply for Planned Leave</DialogTitle>
-            <DialogDescription>
-              Select a date and submit your leave request to the clinic owner for approval.
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="space-y-4 py-2">
-            <div className="space-y-1.5">
-              <Label>Leave Date</Label>
-              <DatePicker
-                value={leaveDate}
-                onChange={(d) => setLeaveDate(d)}
-                minDate={todayStr}
-                timeZone={timeZone}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="leave-reason">Reason (Optional)</Label>
-              <Input
-                id="leave-reason"
-                placeholder="e.g. Medical conference, personal..."
-                value={leaveReason}
-                onChange={(e) => setLeaveReason(e.target.value)}
-                maxLength={200}
-              />
-            </div>
-          </div>
-
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setShowLeaveDialog(false)}>
-              Cancel
-            </Button>
-            <Button
-              disabled={requestLeaveMutation.isPending}
-              onClick={() => requestLeaveMutation.mutate()}
-            >
-              {requestLeaveMutation.isPending && (
-                <Loader2 className="mr-1.5 size-4 animate-spin" />
-              )}
-              Submit Request
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }

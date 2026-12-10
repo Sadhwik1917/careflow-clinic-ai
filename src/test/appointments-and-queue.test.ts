@@ -330,6 +330,8 @@ function makeFakeDb(options: {
   hasPatientConflict?: boolean;
   doctorAvailability?: Record<string, unknown> | null;
   closedDates?: string[];
+  timezone?: string;
+  workingHours?: Partial<ClinicWorkingHoursConfig>;
   existingConsultation?: { id: string; status: "DRAFT" | "COMPLETED" } | null;
 } = {}) {
   const calls: [string, unknown[]][] = [];
@@ -407,7 +409,7 @@ function makeFakeDb(options: {
         return {
           data: {
             id: clinicId,
-            timezone: "Asia/Kolkata",
+            timezone: options.timezone ?? "Asia/Kolkata",
             working_hours: {
               opening_time: "09:00",
               closing_time: "18:00",
@@ -415,6 +417,7 @@ function makeFakeDb(options: {
               break_start: "13:00",
               break_end: "14:00",
               closed_dates: options.closedDates ?? [],
+              ...options.workingHours,
             },
           },
           error: null,
@@ -561,14 +564,15 @@ function makeFakeDb(options: {
         return {
           data: {
             id: clinicId,
-            timezone: "Asia/Kolkata",
+            timezone: options.timezone ?? "Asia/Kolkata",
             working_hours: {
               opening_time: "09:00",
               closing_time: "18:00",
               break_enabled: false,
               break_start: "13:00",
               break_end: "14:00",
-              closed_dates: [],
+              closed_dates: options.closedDates ?? [],
+              ...options.workingHours,
             },
           },
           error: null,
@@ -581,10 +585,22 @@ function makeFakeDb(options: {
             clinic_id: clinicId,
             patient_id: patientId,
             doctor_profile_id: doctorId,
-            status: (pendingUpdate?.["status"] as any) ?? "CONFIRMED",
-            scheduled_start: (pendingUpdate?.["scheduled_start"] as any) ?? "2026-10-28T09:00:00.000Z",
-            scheduled_end: (pendingUpdate?.["scheduled_end"] as any) ?? "2026-10-28T10:00:00.000Z",
-            notes: (pendingUpdate?.["notes"] as any) ?? null,
+            status:
+              typeof pendingUpdate?.["status"] === "string"
+                ? pendingUpdate["status"]
+                : "CONFIRMED",
+            scheduled_start:
+              typeof pendingUpdate?.["scheduled_start"] === "string"
+                ? pendingUpdate["scheduled_start"]
+                : "2026-10-28T09:00:00.000Z",
+            scheduled_end:
+              typeof pendingUpdate?.["scheduled_end"] === "string"
+                ? pendingUpdate["scheduled_end"]
+                : "2026-10-28T10:00:00.000Z",
+            notes:
+              typeof pendingUpdate?.["notes"] === "string" || pendingUpdate?.["notes"] === null
+                ? pendingUpdate["notes"]
+                : null,
           },
           error: null,
         };
@@ -617,9 +633,15 @@ function makeFakeDb(options: {
         }));
         return Promise.resolve(resolve({ count, data: fakeAppts, error: null }));
       }
-      if (table === "queue_entries" && calls.some(([c]) => c === "queue_entries.order")) {
-        const highestNum = options.nextQueueNum ? options.nextQueueNum - 1 : 0;
-        return Promise.resolve(resolve({ data: [{ queue_number: highestNum }], error: null }));
+      if (table === "queue_entries") {
+        if (calls.some(([c]) => c === "queue_entries.order")) {
+          const highestNum = options.nextQueueNum ? options.nextQueueNum - 1 : 0;
+          return Promise.resolve(resolve({ data: [{ queue_number: highestNum }], error: null }));
+        }
+        if (options.existingActiveQueue) {
+          return Promise.resolve(resolve({ data: [{ id: queueId }], error: null }));
+        }
+        return Promise.resolve(resolve({ data: [], error: null }));
       }
       return Promise.resolve(resolve({ data: [], error: null }));
     };
@@ -627,12 +649,77 @@ function makeFakeDb(options: {
     return chain;
   };
 
-  const rpc = vi.fn(async (fn: string) => {
+  interface MockRpcArgs {
+    p_reason?: string | null;
+    p_new_start?: string;
+    p_new_end?: string;
+    p_resulting_status?: string;
+    p_updated_notes?: string | null;
+    [key: string]: unknown;
+  }
+
+  const rpc = vi.fn(async (fn: string, args?: MockRpcArgs) => {
     if (fn === "clinic_is_operational") {
       return { data: options.operational !== false, error: null };
     }
     if (fn === "clinic_member_names") {
       return { data: [{ user_id: userId, display_name: "Dr. Asha Rao" }], error: null };
+    }
+    if (fn === "cancel_appointment_atomic") {
+      calls.push(["cancel_appointment_atomic", [args]]);
+      calls.push(["queue_entries.update", [{ status: "CANCELLED" }]]);
+      calls.push(["appointments.update", [{ status: "CANCELLED", notes: args?.p_reason ? `Cancellation reason: ${args.p_reason}` : null }]]);
+      auditLogs.push({
+        action: "APPOINTMENT_CANCELLED",
+        entity_id: appointmentId,
+        metadata: { reason: args?.p_reason ?? null },
+      });
+      return {
+        data: {
+          id: appointmentId,
+          clinic_id: clinicId,
+          patient_id: patientId,
+          doctor_profile_id: doctorId,
+          status: "CANCELLED",
+          scheduled_start: "2026-10-28T09:00:00.000Z",
+          scheduled_end: "2026-10-28T10:00:00.000Z",
+          notes: args?.p_reason ? `Cancellation reason: ${args.p_reason}` : null,
+        },
+        error: null,
+      };
+    }
+    if (fn === "reschedule_appointment_atomic") {
+      calls.push(["reschedule_appointment_atomic", [args]]);
+      calls.push(["queue_entries.update", [{ status: "CANCELLED" }]]);
+      calls.push([
+        "appointments.update",
+        [
+          {
+            scheduled_start: args?.p_new_start ?? "2026-10-28T14:00:00.000Z",
+            scheduled_end: args?.p_new_end ?? "2026-10-28T15:00:00.000Z",
+            status: args?.p_resulting_status ?? "CONFIRMED",
+            notes: args?.p_updated_notes ?? null,
+          },
+        ],
+      ]);
+      auditLogs.push({
+        action: "APPOINTMENT_RESCHEDULED",
+        entity_id: appointmentId,
+        metadata: { reason: args?.p_reason ?? null },
+      });
+      return {
+        data: {
+          id: appointmentId,
+          clinic_id: clinicId,
+          patient_id: patientId,
+          doctor_profile_id: doctorId,
+          status: args?.p_resulting_status ?? "CONFIRMED",
+          scheduled_start: args?.p_new_start ?? "2026-10-28T14:00:00.000Z",
+          scheduled_end: args?.p_new_end ?? "2026-10-28T15:00:00.000Z",
+          notes: args?.p_updated_notes ?? null,
+        },
+        error: null,
+      };
     }
     return { data: true, error: null };
   });
@@ -689,11 +776,15 @@ describe("Queue Date Generation Bug Fix (Phase 10)", () => {
     // Verify insert call on queue_entries
     const insertCall = calls.find(([c]) => c === "queue_entries.insert");
     expect(insertCall).toBeDefined();
-    const insertedRecord = (insertCall?.[1]?.[0] as any) || {};
+    const insertedRaw = insertCall?.[1]?.[0];
+    const insertedRecord =
+      insertedRaw && typeof insertedRaw === "object"
+        ? (insertedRaw as Record<string, unknown>)
+        : {};
 
     // For appointment on 2026-10-28 09:00 UTC in Asia/Kolkata timezone:
     // Local date is 2026-10-28!
-    expect(insertedRecord.queue_date).toBe("2026-10-28");
+    expect(insertedRecord["queue_date"]).toBe("2026-10-28");
   });
 });
 
@@ -1104,4 +1195,205 @@ describe("Appointments Security, Isolation & Lifecycle Operations", () => {
     );
   });
 });
+
+describe("Server-side Appointment Break Window Enforcement (DEF-04)", () => {
+  const istBreakConfig: Partial<ClinicWorkingHoursConfig> = {
+    break_enabled: true,
+    break_start: "13:00",
+    break_end: "14:00",
+  };
+
+  // In Asia/Kolkata (+05:30) on 2026-10-28, break 13:00-14:00 IST = 07:30Z-08:30Z
+  it("allows appointments completely before, completely after, or touching break boundaries", async () => {
+    const allowedIntervals = [
+      // Completely before break (11:00 - 12:00 IST)
+      {
+        label: "completely before break",
+        start: clinicLocalToUtc("2026-10-28", "11:00", "Asia/Kolkata").toISOString(),
+        end: clinicLocalToUtc("2026-10-28", "12:00", "Asia/Kolkata").toISOString(),
+      },
+      // Ending exactly when break begins (12:00 - 13:00 IST)
+      {
+        label: "ending exactly at break start",
+        start: clinicLocalToUtc("2026-10-28", "12:00", "Asia/Kolkata").toISOString(),
+        end: clinicLocalToUtc("2026-10-28", "13:00", "Asia/Kolkata").toISOString(),
+      },
+      // Starting exactly when break ends (14:00 - 15:00 IST)
+      {
+        label: "starting exactly at break end",
+        start: clinicLocalToUtc("2026-10-28", "14:00", "Asia/Kolkata").toISOString(),
+        end: clinicLocalToUtc("2026-10-28", "15:00", "Asia/Kolkata").toISOString(),
+      },
+      // Completely after break (15:00 - 16:00 IST)
+      {
+        label: "completely after break",
+        start: clinicLocalToUtc("2026-10-28", "15:00", "Asia/Kolkata").toISOString(),
+        end: clinicLocalToUtc("2026-10-28", "16:00", "Asia/Kolkata").toISOString(),
+      },
+    ];
+
+    for (const slot of allowedIntervals) {
+      const { db } = makeFakeDb({ timezone: "Asia/Kolkata", workingHours: istBreakConfig });
+      const appt = await createAppointment(db, userId, clinicId, {
+        clinic_id: clinicId,
+        patient_id: patientId,
+        doctor_profile_id: doctorId,
+        appointment_type: "CONSULTATION",
+        scheduled_start: slot.start,
+        scheduled_end: slot.end,
+      });
+      expect(appt.id, slot.label).toBe(appointmentId);
+    }
+  });
+
+  it("rejects appointments overlapping the break window (start inside, end inside, inside, or spanning)", async () => {
+    const overlappingIntervals = [
+      // Ending during break (12:30 - 13:30 IST)
+      {
+        label: "ending during break",
+        start: clinicLocalToUtc("2026-10-28", "12:30", "Asia/Kolkata").toISOString(),
+        end: clinicLocalToUtc("2026-10-28", "13:30", "Asia/Kolkata").toISOString(),
+      },
+      // Starting during break (13:30 - 14:30 IST)
+      {
+        label: "starting during break",
+        start: clinicLocalToUtc("2026-10-28", "13:30", "Asia/Kolkata").toISOString(),
+        end: clinicLocalToUtc("2026-10-28", "14:30", "Asia/Kolkata").toISOString(),
+      },
+      // Completely inside break (13:15 - 13:45 IST)
+      {
+        label: "completely inside break",
+        start: clinicLocalToUtc("2026-10-28", "13:15", "Asia/Kolkata").toISOString(),
+        end: clinicLocalToUtc("2026-10-28", "13:45", "Asia/Kolkata").toISOString(),
+      },
+      // Spanning the entire break (12:30 - 14:30 IST)
+      {
+        label: "spanning entire break",
+        start: clinicLocalToUtc("2026-10-28", "12:30", "Asia/Kolkata").toISOString(),
+        end: clinicLocalToUtc("2026-10-28", "14:30", "Asia/Kolkata").toISOString(),
+      },
+    ];
+
+    for (const slot of overlappingIntervals) {
+      const { db, calls } = makeFakeDb({ timezone: "Asia/Kolkata", workingHours: istBreakConfig });
+      await expect(
+        createAppointment(db, userId, clinicId, {
+          clinic_id: clinicId,
+          patient_id: patientId,
+          doctor_profile_id: doctorId,
+          appointment_type: "CONSULTATION",
+          scheduled_start: slot.start,
+          scheduled_end: slot.end,
+        }),
+        slot.label
+      ).rejects.toThrow("overlaps with the clinic break window");
+
+      expect(calls.some(([c]) => c === "appointments.insert")).toBe(false);
+    }
+  });
+
+  it("handles clinic-local timezone offsets and midnight boundaries accurately", async () => {
+    // 1. Clinic in America/New_York (EDT UTC-4 on 2026-10-28) with break 19:30-20:30 local
+    //    Local 19:30 on 2026-10-28 NY = 23:30Z on 2026-10-28 -> crosses UTC midnight into 2026-10-29T00:30Z!
+    const nyBreak: Partial<ClinicWorkingHoursConfig> = {
+      break_enabled: true,
+      break_start: "19:30",
+      break_end: "20:30",
+    };
+
+    const { db: nyRejectDb } = makeFakeDb({ timezone: "America/New_York", workingHours: nyBreak });
+    await expect(
+      createAppointment(nyRejectDb, userId, clinicId, {
+        clinic_id: clinicId,
+        patient_id: patientId,
+        doctor_profile_id: doctorId,
+        appointment_type: "CONSULTATION",
+        scheduled_start: "2026-10-28T23:45:00.000Z", // 19:45 EDT Oct 28
+        scheduled_end: "2026-10-29T00:15:00.000Z",   // 20:15 EDT Oct 28
+      })
+    ).rejects.toThrow("overlaps with the clinic break window");
+
+    // Same NY break, DST switched (EST UTC-5 on 2026-11-05): 19:30 EST = 00:30Z next UTC day
+    const { db: nyEstRejectDb } = makeFakeDb({ timezone: "America/New_York", workingHours: nyBreak });
+    await expect(
+      createAppointment(nyEstRejectDb, userId, clinicId, {
+        clinic_id: clinicId,
+        patient_id: patientId,
+        doctor_profile_id: doctorId,
+        appointment_type: "CONSULTATION",
+        scheduled_start: clinicLocalToUtc("2026-11-05", "19:45", "America/New_York").toISOString(),
+        scheduled_end: clinicLocalToUtc("2026-11-05", "20:15", "America/New_York").toISOString(),
+      })
+    ).rejects.toThrow("overlaps with the clinic break window");
+
+    // 2. Clinic-local midnight spanning appointment: 23:30 Oct 28 -> 00:45 Oct 29 IST
+    //    with break configured at 00:30-01:30 local
+    const midnightBreak: Partial<ClinicWorkingHoursConfig> = {
+      break_enabled: true,
+      break_start: "00:30",
+      break_end: "01:30",
+    };
+    const { db: midnightSpanDb } = makeFakeDb({ timezone: "Asia/Kolkata", workingHours: midnightBreak });
+    await expect(
+      createAppointment(midnightSpanDb, userId, clinicId, {
+        clinic_id: clinicId,
+        patient_id: patientId,
+        doctor_profile_id: doctorId,
+        appointment_type: "CONSULTATION",
+        scheduled_start: clinicLocalToUtc("2026-10-28", "23:30", "Asia/Kolkata").toISOString(),
+        scheduled_end: clinicLocalToUtc("2026-10-29", "00:45", "Asia/Kolkata").toISOString(),
+      })
+    ).rejects.toThrow("overlaps with the clinic break window");
+
+    // Ending right at 00:00 clinic midnight should NOT overlap the 00:30 break
+    const { db: endsAtMidnightDb } = makeFakeDb({ timezone: "Asia/Kolkata", workingHours: midnightBreak });
+    const beforeMidnightAppt = await createAppointment(endsAtMidnightDb, userId, clinicId, {
+      clinic_id: clinicId,
+      patient_id: patientId,
+      doctor_profile_id: doctorId,
+      appointment_type: "CONSULTATION",
+      scheduled_start: clinicLocalToUtc("2026-10-28", "23:00", "Asia/Kolkata").toISOString(),
+      scheduled_end: clinicLocalToUtc("2026-10-29", "00:00", "Asia/Kolkata").toISOString(),
+    });
+    expect(beforeMidnightAppt.id).toBe(appointmentId);
+  });
+
+  it("ignores disabled, reversed, or malformed break configuration safely and enforces break on reschedule", async () => {
+    const startDuringWindow = clinicLocalToUtc("2026-10-28", "13:15", "Asia/Kolkata").toISOString();
+    const endDuringWindow = clinicLocalToUtc("2026-10-28", "13:45", "Asia/Kolkata").toISOString();
+
+    for (const workingHours of [
+      { break_enabled: false, break_start: "13:00", break_end: "14:00" },
+      { break_enabled: true, break_start: "14:00", break_end: "13:00" }, // reversed
+      { break_enabled: true, break_start: "invalid", break_end: "14:00" }, // malformed
+      { break_enabled: true, break_start: "", break_end: "" }, // missing
+    ]) {
+      const { db } = makeFakeDb({ timezone: "Asia/Kolkata", workingHours });
+      const appt = await createAppointment(db, userId, clinicId, {
+        clinic_id: clinicId,
+        patient_id: patientId,
+        doctor_profile_id: doctorId,
+        appointment_type: "CONSULTATION",
+        scheduled_start: startDuringWindow,
+        scheduled_end: endDuringWindow,
+      });
+      expect(appt.id).toBe(appointmentId);
+    }
+
+    // Reschedule into active break is also rejected server-side
+    const { db: rescheduleDb } = makeFakeDb({ timezone: "Asia/Kolkata", workingHours: istBreakConfig });
+    await expect(
+      rescheduleAppointment(
+        rescheduleDb,
+        userId,
+        clinicId,
+        appointmentId,
+        startDuringWindow,
+        endDuringWindow,
+        "Patient requested noon"
+      )
+    ).rejects.toThrow("overlaps with the clinic break window");
+  });
+});
+
 

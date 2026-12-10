@@ -118,9 +118,9 @@ export function PatientMedicalHistoryView({ clinicId }: PatientMedicalHistoryVie
   });
 
   const patient = historyRecord?.patient;
-  const encounters = historyRecord?.encounters ?? [];
-  const vitalsHistory = historyRecord?.vitalsHistory ?? [];
-  const prescriptions = historyRecord?.prescriptions ?? [];
+  const encounters = React.useMemo(() => historyRecord?.encounters ?? [], [historyRecord?.encounters]);
+  const vitalsHistory = React.useMemo(() => historyRecord?.vitalsHistory ?? [], [historyRecord?.vitalsHistory]);
+  const prescriptions = React.useMemo(() => historyRecord?.prescriptions ?? [], [historyRecord?.prescriptions]);
 
   // Extract all distinct diagnoses from encounters
   const diagnoses = React.useMemo(() => {
@@ -161,7 +161,7 @@ export function PatientMedicalHistoryView({ clinicId }: PatientMedicalHistoryVie
           dosage: item.dosage,
           frequency: item.frequency,
           duration: item.duration,
-          meal_timing: (item as any).meal_timing || null,
+          meal_timing: (item as { meal_timing?: string | null }).meal_timing || null,
           instructions: item.instructions,
           prescription_date: rx.prescription_date,
           doctor: rx.doctor,
@@ -259,7 +259,7 @@ export function PatientMedicalHistoryView({ clinicId }: PatientMedicalHistoryVie
             <span>Unable to load clinical records</span>
           </div>
           <p className="text-xs text-muted-foreground">
-            {(error as any)?.message || "A secure connection error occurred while querying your clinical records."}
+            {(error as Error | null)?.message || "A secure connection error occurred while querying your clinical records."}
           </p>
           <Button size="sm" variant="outline" onClick={() => refetch()} className="gap-1.5 text-xs">
             Try Again

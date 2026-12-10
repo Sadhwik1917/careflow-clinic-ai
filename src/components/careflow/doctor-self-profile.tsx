@@ -79,7 +79,7 @@ export function DoctorSelfProfile({ userId, clinicId }: DoctorSelfProfileProps) 
   return (
     <div className="space-y-6">
       <PageTitle
-        title={d.display_name ? `Dr. ${d.display_name.replace(/^dr\.?\s+/i, "")}` : "My Doctor Profile"}
+        title={d.display_name ? `${d.display_name.replace(/^dr\.?\s+/i, "")}` : "My Doctor Profile"}
         description="Your professional medical profile, consultation details, and clinical identity in this clinic."
         actions={
           !editing && (
@@ -131,7 +131,7 @@ export function DoctorSelfProfile({ userId, clinicId }: DoctorSelfProfileProps) 
               <CardHeader className="flex flex-row items-center justify-between pb-2">
                 <div className="space-y-1">
                   <CardTitle className="text-lg font-semibold">
-                    {d.display_name ? `Dr. ${d.display_name.replace(/^dr\.?\s+/i, "")}` : "Doctor"}
+                    {d.display_name ? `${d.display_name.replace(/^dr\.?\s+/i, "")}` : "Doctor"}
                   </CardTitle>
                   <CardDescription className="flex items-center gap-2">
                     <Stethoscope className="size-3.5 text-primary" />

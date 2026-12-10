@@ -55,9 +55,8 @@ export async function getOrCreatePrescriptionForAppointment(
   clinicId: string,
   appointmentId: string
 ): Promise<{ consultation: ConsultationRow; prescription: PrescriptionRow }> {
-  await assertClinicMemberWithRoles(db, userId, clinicId, [
+  const member = await assertClinicMemberWithRoles(db, userId, clinicId, [
     "OWNER",
-    "STAFF",
     "DOCTOR",
   ]);
 
@@ -78,6 +77,14 @@ export async function getOrCreatePrescriptionForAppointment(
   }
   const doctorProfileId: string = appt.doctor_profile_id;
 
+  // SEC-03: Doctor can only initialize prescriptions for their own assigned appointments
+  if (member.role === "DOCTOR") {
+    const callerDoctor = await getCallerDoctorProfile(db, userId, clinicId);
+    if (!callerDoctor || doctorProfileId !== callerDoctor.id) {
+      throw new Error("Unauthorized: Doctor can only initialize prescriptions for their own assigned appointments.");
+    }
+  }
+
   // 1. Check if consultation record already exists for this appointment
   let consultation: ConsultationRow | null = null;
   const { data: existingConsultation } = await db
@@ -92,7 +99,7 @@ export async function getOrCreatePrescriptionForAppointment(
   } else {
     // Create one draft consultation
     let createdConsult: ConsultationRow | null = null;
-    let createConsultError: any = null;
+    let createConsultError: { message?: string; code?: string } | null = null;
     try {
       const res = await db
         .from("consultations")
@@ -107,25 +114,9 @@ export async function getOrCreatePrescriptionForAppointment(
         .single();
       createdConsult = res.data;
       createConsultError = res.error;
-    } catch (err: any) {
-      createConsultError = err;
-    }
-
-    if (createConsultError && (createConsultError.code === "42501" || createConsultError.code === "PGRST301")) {
-      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-      const adminRes = await supabaseAdmin
-        .from("consultations")
-        .insert({
-          clinic_id: clinicId,
-          patient_id: appt.patient_id,
-          doctor_profile_id: doctorProfileId,
-          appointment_id: appointmentId,
-          status: "DRAFT",
-        })
-        .select("*")
-        .single();
-      createdConsult = adminRes.data;
-      createConsultError = adminRes.error;
+    } catch (errRaw: unknown) {
+      const err = errRaw as { message?: string; code?: string };
+      createConsultError = err as { message?: string; code?: string };
     }
 
     // SEC-04 Concurrency handling: If creation failed (race condition), re-query to check if concurrent check-in created it
@@ -164,7 +155,7 @@ export async function getOrCreatePrescriptionForAppointment(
     const rxDate = getClinicLocalDate(new Date(appt.scheduled_start));
 
     let createdRx: PrescriptionRow | null = null;
-    let createRxError: any = null;
+    let createRxError: { message?: string; code?: string } | null = null;
     try {
       const res = await db
         .from("prescriptions")
@@ -180,26 +171,9 @@ export async function getOrCreatePrescriptionForAppointment(
         .single();
       createdRx = res.data;
       createRxError = res.error;
-    } catch (err: any) {
-      createRxError = err;
-    }
-
-    if (createRxError && (createRxError.code === "42501" || createRxError.code === "PGRST301")) {
-      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-      const adminRes = await supabaseAdmin
-        .from("prescriptions")
-        .insert({
-          clinic_id: clinicId,
-          patient_id: appt.patient_id,
-          doctor_profile_id: doctorProfileId,
-          consultation_id: consultation.id,
-          prescription_date: rxDate,
-          status: "ACTIVE",
-        })
-        .select("*")
-        .single();
-      createdRx = adminRes.data;
-      createRxError = adminRes.error;
+    } catch (errRaw: unknown) {
+      const err = errRaw as { message?: string; code?: string };
+      createRxError = err as { message?: string; code?: string };
     }
 
     // SEC-04 Concurrency handling: If creation failed, re-query to check if concurrent check-in created it
@@ -262,23 +236,23 @@ export async function recordAppointmentVitals(
     throw new Error("Cannot record or edit vitals for a completed appointment.");
   }
 
-  // Find or initialize consultation link
-  const { consultation } = await getOrCreatePrescriptionForAppointment(
-    db,
-    userId,
-    clinicId,
-    appointmentId
-  );
+  // Check if consultation record already exists for this appointment
+  const { data: existingConsultation } = await db
+    .from("consultations")
+    .select("id, status")
+    .eq("clinic_id", clinicId)
+    .eq("appointment_id", appointmentId)
+    .maybeSingle();
 
   // SEC-02: Vitals cannot be modified after consultation is completed
-  if (consultation.status === "COMPLETED") {
+  if (existingConsultation && existingConsultation.status === "COMPLETED") {
     throw new Error("Cannot record or edit vitals for a completed consultation.");
   }
 
   // Check if vitals already recorded for this appointment
   const { data: existingVitals } = await db
     .from("vitals")
-    .select("id")
+    .select("id, consultation_id")
     .eq("clinic_id", clinicId)
     .eq("appointment_id", appointmentId)
     .maybeSingle();
@@ -297,6 +271,8 @@ export async function recordAppointmentVitals(
     weight: parsed.weight ?? parsed.weight_kg ?? null,
   };
 
+  const linkedConsultationId = existingConsultation?.id ?? existingVitals?.consultation_id ?? null;
+
   if (existingVitals) {
     const { data, error } = await db
       .from("vitals")
@@ -304,7 +280,7 @@ export async function recordAppointmentVitals(
         ...vitalsFields,
         recorded_by: userId,
         recorded_at: nowIso,
-        consultation_id: consultation.id,
+        consultation_id: linkedConsultationId,
       })
       .eq("clinic_id", clinicId)
       .eq("id", existingVitals.id)
@@ -320,7 +296,7 @@ export async function recordAppointmentVitals(
         clinic_id: clinicId,
         patient_id: appt.patient_id,
         appointment_id: appointmentId,
-        consultation_id: consultation.id,
+        consultation_id: linkedConsultationId,
         recorded_by: userId,
         recorded_at: nowIso,
         ...vitalsFields,
@@ -380,21 +356,14 @@ export async function getAppointmentClinicalContext(
     "STAFF",
   ]);
 
-  // 1. Get or initialize consultation and prescription
-  const { consultation, prescription } = await getOrCreatePrescriptionForAppointment(
-    db,
-    userId,
-    clinicId,
-    appointmentId
-  );
-
-  // 2. Fetch appointment and patient
+  // 1. Fetch appointment and patient first
   const { data: appt, error: apptError } = await db
     .from("appointments")
     .select(`
       *,
       patient:patients(*),
-      doctor:doctor_profiles(id, specialization, department, user_id)
+      doctor:doctor_profiles(id, specialization, department, user_id),
+      clinic:clinics(id, name, display_name, logo_url, address, city, state, postal_code, phone, email)
     `)
     .eq("clinic_id", clinicId)
     .eq("id", appointmentId)
@@ -412,16 +381,54 @@ export async function getAppointmentClinicalContext(
     }
   }
 
+  // 2. Consultation & Prescription handling
+  let consultation: ConsultationRow | null = null;
+  let prescription: PrescriptionRow | null = null;
+
+  if (member.role === "DOCTOR" || member.role === "OWNER") {
+    const init = await getOrCreatePrescriptionForAppointment(
+      db,
+      userId,
+      clinicId,
+      appointmentId
+    );
+    consultation = init.consultation;
+    prescription = init.prescription;
+  } else {
+    // Staff role only reads existing consultation and prescription records
+    const { data: existingConsult } = await db
+      .from("consultations")
+      .select("*")
+      .eq("clinic_id", clinicId)
+      .eq("appointment_id", appointmentId)
+      .maybeSingle();
+
+    if (existingConsult) {
+      consultation = existingConsult;
+      const { data: existingRx } = await db
+        .from("prescriptions")
+        .select("*")
+        .eq("clinic_id", clinicId)
+        .eq("consultation_id", existingConsult.id)
+        .maybeSingle();
+      prescription = existingRx;
+    }
+  }
+
   // 3. Fetch doctor name
   const nameMap = await readDoctorNameMap(db, clinicId);
-  const doctorDisplayName = nameMap.get((appt.doctor as any).user_id) ?? "Doctor";
+  const doctorDisplayName = nameMap.get((appt.doctor as { user_id: string }).user_id) ?? "Doctor";
 
   // 4. Fetch prescription items
-  const { data: items } = await db
-    .from("prescription_items")
-    .select("*")
-    .eq("prescription_id", prescription.id)
-    .order("created_at", { ascending: true });
+  let items: PrescriptionItemRow[] = [];
+  if (prescription) {
+    const { data: fetchedItems } = await db
+      .from("prescription_items")
+      .select("*")
+      .eq("prescription_id", prescription.id)
+      .order("created_at", { ascending: true });
+    items = fetchedItems ?? [];
+  }
 
   // 5. Fetch vitals
   const { data: vitals } = await db
@@ -470,13 +477,13 @@ export async function getAppointmentClinicalContext(
       date_of_birth: appt.patient.date_of_birth,
       gender: appt.patient.gender,
       phone: appt.patient.phone,
-      allergies: (appt.patient as any).allergies ?? null,
-      notes: (appt.patient as any).notes ?? null,
+      allergies: (appt.patient as { allergies?: string | null }).allergies ?? null,
+      notes: (appt.patient as { notes?: string | null }).notes ?? null,
     },
     doctor: {
-      id: (appt.doctor as any).id,
-      specialization: (appt.doctor as any).specialization,
-      department: (appt.doctor as any).department,
+      id: (appt.doctor as { id: string }).id,
+      specialization: (appt.doctor as { specialization: string }).specialization,
+      department: (appt.doctor as { department: string | null }).department,
       display_name: doctorDisplayName,
     },
     consultation,
@@ -484,6 +491,7 @@ export async function getAppointmentClinicalContext(
     medications: items ?? [],
     vitals: formattedVitals,
     invoice: invoice ?? null,
+    clinic: (appt as unknown as { clinic?: { id: string; name: string; address?: string | null; city?: string | null; state?: string | null; phone?: string | null; email?: string | null } | null }).clinic ?? null,
   };
 }
 
@@ -499,6 +507,20 @@ export async function startDoctorConsultation(
 ): Promise<{ consultation: ConsultationRow; prescription: PrescriptionRow }> {
   const member = await assertClinicMemberWithRoles(db, userId, clinicId, ["OWNER", "DOCTOR"]);
 
+  // SEC-03: Doctor can only start consultations assigned to their own profile
+  if (member.role === "DOCTOR") {
+    const callerDoctor = await getCallerDoctorProfile(db, userId, clinicId);
+    const { data: apptCheck } = await db
+      .from("appointments")
+      .select("doctor_profile_id")
+      .eq("clinic_id", clinicId)
+      .eq("id", appointmentId)
+      .single();
+    if (!callerDoctor || (apptCheck && apptCheck.doctor_profile_id !== callerDoctor.id)) {
+      throw new Error("Unauthorized: Doctor can only start consultations assigned to their own profile.");
+    }
+  }
+
   const { consultation, prescription } = await getOrCreatePrescriptionForAppointment(
     db,
     userId,
@@ -509,14 +531,6 @@ export async function startDoctorConsultation(
   // SEC-02: Consultation cannot be restarted or altered after completion
   if (consultation.status === "COMPLETED") {
     throw new Error("Cannot restart a completed consultation.");
-  }
-
-  // SEC-03: Doctor can only start consultations assigned to their own profile
-  if (member.role === "DOCTOR") {
-    const callerDoctor = await getCallerDoctorProfile(db, userId, clinicId);
-    if (!callerDoctor || consultation.doctor_profile_id !== callerDoctor.id) {
-      throw new Error("Unauthorized: Doctor can only start consultations assigned to their own profile.");
-    }
   }
 
   // Transition consultation to IN_PROGRESS if DRAFT
@@ -533,7 +547,7 @@ export async function startDoctorConsultation(
     if (!error && data) updatedConsult = data;
   }
 
-  // Update associated active queue entry to IN_CONSULTATION
+  // Update associated active queue entry to IN_CONSULTATION through valid state transitions
   const { data: queueEntry } = await db
     .from("queue_entries")
     .select("id, status")
@@ -543,6 +557,9 @@ export async function startDoctorConsultation(
     .maybeSingle();
 
   if (queueEntry) {
+    if (queueEntry.status === "WAITING") {
+      await transitionQueueEntry(db, userId, clinicId, queueEntry.id, "CALLED");
+    }
     await transitionQueueEntry(db, userId, clinicId, queueEntry.id, "IN_CONSULTATION");
   }
 
@@ -581,6 +598,94 @@ export async function saveOrCompleteDoctorConsultation(
     throw new Error("Diagnosis/Assessment is required to complete the consultation.");
   }
 
+  // 1. Try atomic PostgreSQL RPC for finalization
+  if (isFinishing && typeof (db as unknown as {
+      rpc: (fn: string, args: Record<string, unknown>) => Promise<{ data: unknown; error: { message?: string; code?: string } | null }>;
+    }).rpc === "function") {
+    try {
+      const { data: rpcData, error: rpcError } = await (db as unknown as {
+      rpc: (fn: string, args: Record<string, unknown>) => Promise<{ data: unknown; error: { message?: string; code?: string } | null }>;
+    }).rpc(
+        "complete_doctor_consultation",
+        {
+          p_clinic_id: clinicId,
+          p_appointment_id: input.appointmentId,
+          p_chief_complaint: input.chief_complaint || null,
+          p_assessment: input.assessment || null,
+          p_clinical_notes: input.clinical_notes || null,
+          p_follow_up_date: input.follow_up_date || null,
+          p_follow_up_notes: input.follow_up_notes || null,
+          p_prescription_instructions: input.prescription_instructions || null,
+          p_medications: input.medications || [],
+        }
+      );
+
+      if (!rpcError && rpcData) {
+        const rpcObj = rpcData as { consultation?: unknown; prescription?: unknown; invoice?: unknown; nextQueueEntry?: unknown };
+        return {
+          consultation: (rpcObj.consultation ?? null) as never,
+          prescription: (rpcObj.prescription ?? null) as never,
+          invoice: (rpcObj.invoice ?? null) as never,
+          nextQueueEntry: (rpcObj.nextQueueEntry ?? null) as never,
+        };
+      }
+
+      // If the function exists and returned a database error (e.g. 42501 unauthorized, 22023 missing diagnosis, immutability, etc.)
+      const isMissingRpc =
+        rpcError &&
+        (rpcError.code === "PGRST202" ||
+          rpcError.message?.toLowerCase().includes("could not find the function") ||
+          (rpcError.message?.toLowerCase().includes("function") && rpcError.message?.toLowerCase().includes("not found")) ||
+          rpcError.message?.toLowerCase().includes("does not exist"));
+
+      if (isMissingRpc) {
+        throw new Error(
+          "Database consultation completion procedure unavailable. Please ensure database migrations are applied."
+        );
+      }
+
+      if (rpcError) {
+        console.error("[saveOrCompleteDoctorConsultation] RPC error:", rpcError);
+        throw new Error(rpcError.message || "Failed to complete consultation.");
+      }
+    } catch (errRaw: unknown) {
+      const err = errRaw as { message?: string; code?: string };
+      const isMissingRpc =
+        err.code === "PGRST202" ||
+        err.message?.toLowerCase().includes("could not find the function") ||
+        (err.message?.toLowerCase().includes("function") && err.message?.toLowerCase().includes("not found")) ||
+        err.message?.toLowerCase().includes("does not exist");
+
+      if (isMissingRpc) {
+        throw new Error(
+          "Database consultation completion procedure unavailable. Please ensure database migrations are applied."
+        );
+      }
+
+      if (err.message) {
+        throw err;
+      }
+    }
+  }
+
+  // SEC-03: Doctor can only modify consultations assigned to their own profile
+  if (member.role === "DOCTOR") {
+    const callerDoctor = await getCallerDoctorProfile(db, userId, clinicId);
+    if (!callerDoctor) {
+      throw new Error("Active doctor profile not found for this clinic.");
+    }
+    const { data: apptRow } = await db
+      .from("appointments")
+      .select("doctor_profile_id")
+      .eq("clinic_id", clinicId)
+      .eq("id", input.appointmentId)
+      .single();
+    if (!apptRow || apptRow.doctor_profile_id !== callerDoctor.id) {
+      throw new Error("Unauthorized: Doctor can only modify consultations assigned to their own profile.");
+    }
+  }
+
+  // 2. Direct RLS transaction flow (for Save Draft or environments where RPC is fallback)
   const { consultation, prescription } = await getOrCreatePrescriptionForAppointment(
     db,
     userId,
@@ -588,25 +693,115 @@ export async function saveOrCompleteDoctorConsultation(
     input.appointmentId
   );
 
-  // SEC-02: Completed consultation/prescription records cannot be modified
-  if (consultation.status === "COMPLETED") {
-    throw new Error("Cannot modify a completed consultation. Clinical records are finalized upon completion.");
-  }
-  if (prescription.status === "COMPLETED") {
-    throw new Error("Cannot modify a finalized e-prescription.");
+  // SEC-02 & Idempotency: Handle completed records safely
+  if (isFinishing) {
+    if (consultation.status === "COMPLETED" && prescription.status === "COMPLETED") {
+      // Repeated completion click: safely retrieve existing invoice and return idempotently
+      const { data: existingInv } = await db
+        .from("invoices")
+        .select("*")
+        .eq("clinic_id", clinicId)
+        .eq("appointment_id", input.appointmentId)
+        .maybeSingle();
+
+      if (!existingInv) {
+        throw new Error("Inconsistent record state: Consultation is completed but billing invoice is missing.");
+      }
+
+      return {
+        consultation,
+        prescription,
+        invoice: existingInv,
+        nextQueueEntry: null,
+      };
+    }
+    if (consultation.status === "COMPLETED" && prescription.status !== "COMPLETED") {
+      throw new Error("Inconsistent clinical record state: consultation is completed but prescription is not finalized.");
+    }
+    if (prescription.status === "COMPLETED" && consultation.status !== "COMPLETED") {
+      throw new Error("Inconsistent clinical record state: prescription is finalized but consultation is not completed.");
+    }
+  } else {
+    // Draft / update attempt on completed records is forbidden
+    if (consultation.status === "COMPLETED") {
+      throw new Error("Cannot modify a completed consultation. Clinical records are finalized upon completion.");
+    }
+    if (prescription.status === "COMPLETED") {
+      throw new Error("Cannot modify a finalized e-prescription.");
+    }
   }
 
-  // SEC-03: Doctor can only modify consultations assigned to their own profile
   if (member.role === "DOCTOR") {
     const callerDoctor = await getCallerDoctorProfile(db, userId, clinicId);
-    if (!callerDoctor || consultation.doctor_profile_id !== callerDoctor.id) {
+    if (consultation.doctor_profile_id !== callerDoctor?.id) {
       throw new Error("Unauthorized: Doctor can only modify consultations assigned to their own profile.");
+    }
+    if (prescription.doctor_profile_id && prescription.doctor_profile_id !== callerDoctor?.id) {
+      throw new Error("Unauthorized: Doctor can only modify prescriptions assigned to their own profile.");
     }
   }
 
   const nowIso = new Date().toISOString();
 
-  // 1. Update Consultation fields
+  // Step A: Sync Prescription Items FIRST while prescription is still ACTIVE/editable!
+  const { error: itemsDeleteErr } = await db
+    .from("prescription_items")
+    .delete()
+    .eq("prescription_id", prescription.id);
+
+  if (itemsDeleteErr) {
+    console.error("[saveConsultation] Items delete error:", itemsDeleteErr);
+    throw new Error("Failed to clear existing prescription items.");
+  }
+
+  if (input.medications.length > 0) {
+    const itemsToInsert = input.medications.map((m) => {
+      let inst = m.instructions || "";
+      if (m.meal_timing) {
+        inst = inst ? `${m.meal_timing} · ${inst}` : m.meal_timing;
+      }
+      const medName = (m.medicine_name || m.name || "").trim();
+      return {
+        prescription_id: prescription.id,
+        medicine_name: medName,
+        dosage: m.dosage?.trim() || null,
+        frequency: m.frequency.trim(),
+        duration: m.duration?.trim() || null,
+        instructions: inst || null,
+      };
+    });
+
+    const { error: itemsInsertError } = await db
+      .from("prescription_items")
+      .insert(itemsToInsert);
+
+    if (itemsInsertError) {
+      console.error("[saveConsultation] Items insert error:", itemsInsertError);
+      throw new Error("Failed to persist prescription items.");
+    }
+  }
+
+  // Step B: Finalize prescription ONLY AFTER items are successfully persisted
+  const rxUpdatePayload: Database["public"]["Tables"]["prescriptions"]["Update"] = {
+    instructions: input.prescription_instructions || null,
+  };
+  if (isFinishing) {
+    rxUpdatePayload.status = "COMPLETED";
+  }
+
+  const { data: updatedRx, error: rxUpdateError } = await db
+    .from("prescriptions")
+    .update(rxUpdatePayload)
+    .eq("clinic_id", clinicId)
+    .eq("id", prescription.id)
+    .select("*")
+    .single();
+
+  if (rxUpdateError || !updatedRx) {
+    throw new Error("Failed to update e-prescription record.");
+  }
+
+  // Step C: Update Consultation fields
   const consultUpdatePayload: Database["public"]["Tables"]["consultations"]["Update"] = {
     chief_complaint: input.chief_complaint || null,
     assessment: input.assessment || null,
@@ -632,71 +827,19 @@ export async function saveOrCompleteDoctorConsultation(
     throw new Error("Failed to save consultation details.");
   }
 
-  // 2. Update e-Prescription status and instructions
-  const rxUpdatePayload: Database["public"]["Tables"]["prescriptions"]["Update"] = {
-    instructions: input.prescription_instructions || null,
-  };
-  if (isFinishing) {
-    rxUpdatePayload.status = "COMPLETED";
-  }
-
-  const { data: updatedRx, error: rxUpdateError } = await db
-    .from("prescriptions")
-    .update(rxUpdatePayload)
-    .eq("clinic_id", clinicId)
-    .eq("id", prescription.id)
-    .select("*")
-    .single();
-
-  if (rxUpdateError || !updatedRx) {
-    throw new Error("Failed to update e-prescription record.");
-  }
-
-  // 3. Sync Prescription Items (delete removed, insert new)
-  await db
-    .from("prescription_items")
-    .delete()
-    .eq("prescription_id", prescription.id);
-
-  if (input.medications.length > 0) {
-    const itemsToInsert = input.medications.map((m) => {
-      let inst = m.instructions || "";
-      if (m.meal_timing) {
-        inst = inst ? `${m.meal_timing} · ${inst}` : m.meal_timing;
-      }
-      const medName = (m.medicine_name || m.name || "").trim();
-      return {
-        prescription_id: prescription.id,
-        medicine_name: medName,
-        dosage: m.dosage?.trim() || null,
-        frequency: m.frequency.trim(),
-        duration: m.duration?.trim() || null,
-        instructions: inst || null,
-      };
-    });
-
-    const { error: itemsInsertError } = await db
-      .from("prescription_items")
-      .insert(itemsToInsert);
-
-    if (itemsInsertError) {
-      console.error("[saveConsultation] Items insert error:", itemsInsertError);
-    }
-  }
-
   let generatedInvoice: InvoiceRow | null = null;
   let nextQueueEntry: { id: string; queue_number: number } | null = null;
 
-  // 4. On Complete Consultation: Finalize queue, appointment & initialize billing
+  // Step D: On Complete Consultation: Finalize queue, appointment & initialize billing
   if (isFinishing) {
-    // A. Update appointment status to COMPLETED
+    // 1. Update appointment status to COMPLETED
     await db
       .from("appointments")
       .update({ status: "COMPLETED" })
       .eq("clinic_id", clinicId)
       .eq("id", input.appointmentId);
 
-    // B. Find and complete queue entry
+    // 2. Safe queue state-machine transition (only WAITING, CALLED, or IN_CONSULTATION)
     const { data: activeQueue } = await db
       .from("queue_entries")
       .select("*")
@@ -705,71 +848,78 @@ export async function saveOrCompleteDoctorConsultation(
       .maybeSingle();
 
     if (activeQueue) {
-      await transitionQueueEntry(db, userId, clinicId, activeQueue.id, "COMPLETED", {
-        assessment: input.assessment ?? undefined,
-        clinical_notes: input.clinical_notes ?? undefined,
-      });
+      const eligibleStatuses = ["WAITING", "CALLED", "IN_CONSULTATION"];
+      if (eligibleStatuses.includes(activeQueue.status)) {
+        if (activeQueue.status === "WAITING") {
+          await transitionQueueEntry(db, userId, clinicId, activeQueue.id, "CALLED");
+          await transitionQueueEntry(db, userId, clinicId, activeQueue.id, "IN_CONSULTATION");
+        } else if (activeQueue.status === "CALLED") {
+          await transitionQueueEntry(db, userId, clinicId, activeQueue.id, "IN_CONSULTATION");
+        }
 
-      // Auto-call next waiting patient for this doctor
-      if (activeQueue.doctor_profile_id) {
-        const { data: nextWaiting } = await db
-          .from("queue_entries")
-          .select("*")
-          .eq("clinic_id", clinicId)
-          .eq("doctor_profile_id", activeQueue.doctor_profile_id)
-          .eq("queue_date", activeQueue.queue_date)
-          .eq("status", "WAITING")
-          .order("queue_number", { ascending: true })
-          .limit(1)
-          .maybeSingle();
+        await transitionQueueEntry(db, userId, clinicId, activeQueue.id, "COMPLETED", {
+          assessment: input.assessment ?? undefined,
+          clinical_notes: input.clinical_notes ?? undefined,
+        });
 
-        if (nextWaiting) {
-          const calledEntry = await transitionQueueEntry(
-            db,
-            userId,
-            clinicId,
-            nextWaiting.id,
-            "CALLED"
-          );
-          if (calledEntry) {
-            nextQueueEntry = { id: calledEntry.id, queue_number: calledEntry.queue_number };
+        // Auto-call next waiting patient for this doctor only when successfully transitioned
+        if (activeQueue.doctor_profile_id) {
+          // Guard: Verify no other patient is currently CALLED or IN_CONSULTATION
+          const { data: existingActive } = await db
+            .from("queue_entries")
+            .select("id, status")
+            .eq("clinic_id", clinicId)
+            .eq("doctor_profile_id", activeQueue.doctor_profile_id)
+            .eq("queue_date", activeQueue.queue_date)
+            .in("status", ["CALLED", "IN_CONSULTATION"])
+            .neq("id", activeQueue.id)
+            .maybeSingle();
+
+          const hasActiveConflict =
+            existingActive &&
+            existingActive.id !== activeQueue.id &&
+            (existingActive.status === "CALLED" || existingActive.status === "IN_CONSULTATION");
+
+          if (!hasActiveConflict) {
+            const { data: nextWaiting } = await db
+              .from("queue_entries")
+              .select("*")
+              .eq("clinic_id", clinicId)
+              .eq("doctor_profile_id", activeQueue.doctor_profile_id)
+              .eq("queue_date", activeQueue.queue_date)
+              .eq("status", "WAITING")
+              .order("queue_number", { ascending: true })
+              .limit(1)
+              .maybeSingle();
+
+            if (nextWaiting) {
+              const calledEntry = await transitionQueueEntry(
+                db,
+                userId,
+                clinicId,
+                nextWaiting.id,
+                "CALLED"
+              );
+              if (calledEntry) {
+                nextQueueEntry = { id: calledEntry.id, queue_number: calledEntry.queue_number };
+              }
+            }
           }
         }
       }
     }
 
-    // C. Initialize Clinic Billing / Invoice (Prevent duplicate bills!)
-    let existingInvoice: InvoiceRow | null = null;
-    const invCheck = await db
+    // 3. Initialize Clinic Billing / Invoice using authenticated client (prevent duplicates)
+    const { data: existingInvoice } = await db
       .from("invoices")
       .select("*")
       .eq("clinic_id", clinicId)
       .eq("appointment_id", input.appointmentId)
       .maybeSingle();
 
-    if (invCheck.data) {
-      existingInvoice = invCheck.data;
-    } else if (invCheck.error && (invCheck.error.code === "42501" || invCheck.error.code === "PGRST301")) {
-      try {
-        const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-        const adminInvCheck = await supabaseAdmin
-          .from("invoices")
-          .select("*")
-          .eq("clinic_id", clinicId)
-          .eq("appointment_id", input.appointmentId)
-          .maybeSingle();
-        if (adminInvCheck?.data) {
-          existingInvoice = adminInvCheck.data;
-        }
-      } catch {
-        // Safe fallback in test environments without service role env
-      }
-    }
-
     if (existingInvoice) {
       generatedInvoice = existingInvoice;
     } else {
-      // Build bill items: Doctor Consultation Fee + prescribed medicines
       let consultationFee = 500;
       if (consultation.doctor_profile_id) {
         const { data: docProf } = await db
@@ -799,19 +949,14 @@ export async function saveOrCompleteDoctorConsultation(
       let hasUnpricedMeds = false;
       for (const med of input.medications) {
         const medName = med.medicine_name || med.name || "Medicine";
-        const qty = (med as any).quantity != null && Number((med as any).quantity) > 0 ? Number((med as any).quantity) : 1;
-        const rawPrice = (med as any).unit_price;
-        const rawDiscount = (med as any).discount;
+        const medExt = med as { quantity?: number | string | null; unit_price?: number | string | null };
+        const qty = medExt.quantity != null && Number(medExt.quantity) > 0 ? Number(medExt.quantity) : 1;
+        const rawPrice = medExt.unit_price;
 
         let unitPrice = 0;
-        let lineDiscount = 0;
         if (rawPrice != null && !Number.isNaN(Number(rawPrice))) {
           unitPrice = Math.max(0, Number(rawPrice));
-          if (rawDiscount != null && !Number.isNaN(Number(rawDiscount))) {
-            lineDiscount = Math.max(0, Number(rawDiscount));
-          }
         } else {
-          // If no catalog or explicit price exists, do not silently substitute ₹100!
           unitPrice = 0;
           hasUnpricedMeds = true;
         }
@@ -820,7 +965,7 @@ export async function saveOrCompleteDoctorConsultation(
           description: `Rx: ${medName}${med.dosage ? ` (${med.dosage})` : ""}`,
           quantity: qty,
           unit_price: unitPrice,
-          discount: lineDiscount,
+          discount: 0,
         });
       }
 
@@ -831,7 +976,7 @@ export async function saveOrCompleteDoctorConsultation(
 
       const initialStatus = (hasUnpricedMeds && input.medications.length > 0) ? "DRAFT" : "ISSUED";
       const subtotal = calculatedInvoice.subtotal;
-      const discount = calculatedInvoice.totalDiscount;
+      const discount = 0;
       const totalAmount = calculatedInvoice.totalAmount;
 
       const invoiceItemsData = calculatedInvoice.items.map((it) => ({
@@ -839,79 +984,62 @@ export async function saveOrCompleteDoctorConsultation(
         quantity: it.quantity,
         unit_price: it.unit_price,
         total: it.total,
+        is_free: Boolean(it.is_free),
       }));
 
       const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, "");
       const randPart = crypto.randomUUID().slice(0, 6).toUpperCase();
       const invoiceNumber = `INV-${datePart}-${randPart}`;
 
-      let newInvoice: InvoiceRow | null = null;
-      let invoiceError: any = null;
-      try {
-        const invRes = await db
-          .from("invoices")
-          .insert({
-            clinic_id: clinicId,
-            patient_id: consultation.patient_id,
-            appointment_id: input.appointmentId,
-            invoice_number: invoiceNumber,
-            status: initialStatus,
-            subtotal,
-            tax: 0,
-            discount,
-            total_amount: totalAmount,
-            amount_paid: 0,
-            amount_due: totalAmount,
-            issued_at: initialStatus === "ISSUED" ? nowIso : null,
-            created_by: userId,
-          })
-          .select("*")
-          .single();
-        newInvoice = invRes.data;
-        invoiceError = invRes.error;
-      } catch (err: any) {
-        invoiceError = err;
-      }
+      const { data: createdInv, error: invInsertError } = await db
+        .from("invoices")
+        .insert({
+          clinic_id: clinicId,
+          patient_id: consultation.patient_id,
+          appointment_id: input.appointmentId,
+          invoice_number: invoiceNumber,
+          status: initialStatus,
+          subtotal,
+          tax: 0,
+          discount,
+          total_amount: totalAmount,
+          amount_paid: 0,
+          amount_due: totalAmount,
+          issued_at: initialStatus === "ISSUED" ? nowIso : null,
+          created_by: userId,
+        })
+        .select("*")
+        .single();
 
-      if (invoiceError && (invoiceError.code === "42501" || invoiceError.code === "PGRST301")) {
-        const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-        const adminInv = await supabaseAdmin
+      if (invInsertError || !createdInv) {
+        // Concurrency check: if created by another request, fetch it
+        const { data: recheckedInv } = await db
           .from("invoices")
-          .insert({
-            clinic_id: clinicId,
-            patient_id: consultation.patient_id,
-            appointment_id: input.appointmentId,
-            invoice_number: invoiceNumber,
-            status: initialStatus,
-            subtotal,
-            tax: 0,
-            discount,
-            total_amount: totalAmount,
-            amount_paid: 0,
-            amount_due: totalAmount,
-            issued_at: initialStatus === "ISSUED" ? nowIso : null,
-            created_by: userId,
-          })
           .select("*")
-          .single();
-        newInvoice = adminInv.data;
-        invoiceError = adminInv.error;
-      }
+          .eq("clinic_id", clinicId)
+          .eq("appointment_id", input.appointmentId)
+          .maybeSingle();
 
-      if (!invoiceError && newInvoice) {
-        generatedInvoice = newInvoice;
+        if (recheckedInv) {
+          generatedInvoice = recheckedInv;
+        } else {
+          console.error("[saveOrCompleteDoctorConsultation] Invoice creation error:", invInsertError);
+          throw new Error("Failed to initialize billing invoice for consultation.");
+        }
+      } else {
+        generatedInvoice = createdInv;
         const itemsToInsert = invoiceItemsData.map((item) => ({
           ...item,
-          invoice_id: newInvoice.id,
+          invoice_id: createdInv.id,
         }));
         const { error: itemsErr } = await db.from("invoice_items").insert(itemsToInsert);
-        if (itemsErr && (itemsErr.code === "42501" || itemsErr.code === "PGRST301")) {
-          const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-          await supabaseAdmin.from("invoice_items").insert(itemsToInsert);
+        if (itemsErr) {
+          console.error("[saveOrCompleteDoctorConsultation] Invoice items error:", itemsErr);
         }
       }
     }
 
+    // 4. Audit Log
     await db.from("audit_logs").insert({
       clinic_id: clinicId,
       user_id: userId,
@@ -962,6 +1090,7 @@ export async function listDoctorPrescriptions(
     .from("prescriptions")
     .select(`
       *,
+      clinic:clinics(id, name, display_name, logo_url, address, city, state, postal_code, phone, email),
       patient:patients(id, patient_number, first_name, last_name, date_of_birth, gender, phone),
       doctor:doctor_profiles(id, specialization, department, user_id),
       consultation:consultations(id, status, assessment, clinical_notes, follow_up_date, follow_up_notes)
@@ -996,9 +1125,11 @@ export async function listDoctorPrescriptions(
 
   const nameMap = await readDoctorNameMap(db, clinicId);
 
-  return rxRows.map((r: any) => ({
+  return rxRows.map((r) => ({
     ...r,
     items: itemMap.get(r.id) ?? [],
+    clinic: r.clinic ?? null,
+    consultation: (r.consultation ?? null) as unknown as NonNullable<PrescriptionWithDetails["consultation"]> | null,
     doctor: r.doctor
       ? {
           ...r.doctor,
@@ -1030,6 +1161,7 @@ export async function listPatientPrescriptions(
     .from("prescriptions")
     .select(`
       *,
+      clinic:clinics(id, name, display_name, logo_url, address, city, state, postal_code, phone, email),
       patient:patients(id, patient_number, first_name, last_name, date_of_birth, gender, phone),
       doctor:doctor_profiles(id, specialization, department, user_id),
       consultation:consultations(id, status, assessment, clinical_notes, follow_up_date, follow_up_notes)
@@ -1064,9 +1196,11 @@ export async function listPatientPrescriptions(
     map.forEach((val: string, key: string) => nameMap.set(key, val));
   }
 
-  return rxRows.map((r: any) => ({
+  return rxRows.map((r) => ({
     ...r,
     items: itemMap.get(r.id) ?? [],
+    clinic: r.clinic ?? null,
+    consultation: (r.consultation ?? null) as unknown as NonNullable<PrescriptionWithDetails["consultation"]> | null,
     doctor: r.doctor
       ? {
           ...r.doctor,
@@ -1099,7 +1233,7 @@ export async function listClinicInvoices(
     .order("created_at", { ascending: false });
 
   if (statusFilter && statusFilter !== "ALL") {
-    q = q.eq("status", statusFilter as any);
+    q = q.eq("status", statusFilter as unknown as never);
   }
 
   const { data: invoices, error } = await q;
@@ -1129,7 +1263,7 @@ export async function listClinicInvoices(
     }
   }
 
-  return invoices.map((inv: any) => ({
+  return invoices.map((inv) => ({
     ...inv,
     items: itemsMap.get(inv.id) ?? [],
     payments: paymentsMap.get(inv.id) ?? [],
@@ -1159,11 +1293,11 @@ export async function recordInvoicePayment(
   // SEC-04: Sole atomic payment execution path using PostgreSQL stored procedure.
   // Serialises concurrent payments via FOR UPDATE and provides all-or-nothing rollback.
   // The non-atomic REST fallback is permanently removed to prevent orphan payments or race conditions.
-  const { data: rpcRes, error: rpcErr } = await (db.rpc as any)("record_invoice_payment", {
+  const { data: rpcRes, error: rpcErr } = await (db.rpc as unknown as (fn: string, args: Record<string, unknown>) => Promise<{ data: unknown; error: { message?: string; code?: string } | null }>)("record_invoice_payment", {
     p_clinic_id: clinicId,
     p_invoice_id: input.invoiceId,
     p_amount: Number(input.amount),
-    p_payment_method: input.payment_method as any,
+    p_payment_method: input.payment_method as unknown as never,
     p_reference: input.transaction_reference || null,
   });
 
@@ -1180,6 +1314,9 @@ export async function recordInvoicePayment(
   return { invoice: parsed.invoice, payment: parsed.payment };
 }
 
+// Per-isolate serialization guard for multi-step draft invoice updates.
+// Note: Across Cloudflare Worker isolates, authoritative concurrency control lives in
+// PostgreSQL row locking (e.g., record_invoice_payment FOR UPDATE).
 const invoiceMutationLocks = new Map<string, Promise<void>>();
 
 async function withInvoiceLock<T>(invoiceId: string, fn: () => Promise<T>): Promise<T> {
@@ -1265,7 +1402,7 @@ export async function updateInvoiceBilling(
 
     if (input.finalize) {
       for (const it of calculated.items) {
-        if (it.unit_price <= 0) {
+        if (it.is_missing_price) {
           throw new Error(
             `Item '${it.description}' has a missing or zero price. A valid positive price is required before finalizing the invoice.`
           );
@@ -1286,7 +1423,6 @@ export async function updateInvoiceBilling(
 
     const nowIso = new Date().toISOString();
 
-    let updatedInv: InvoiceRow | null = null;
     const updateRes = await db
       .from("invoices")
       .update({
@@ -1304,68 +1440,14 @@ export async function updateInvoiceBilling(
       .single();
 
     if (updateRes.error || !updateRes.data) {
-      try {
-        const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-        const adminRes = await supabaseAdmin
-          .from("invoices")
-          .update({
-            subtotal: calculated.subtotal,
-            discount: calculated.totalDiscount,
-            total_amount: calculated.totalAmount,
-            amount_due: calculated.amountDue,
-            status: newStatus,
-            issued_at: (newStatus === "ISSUED" && !inv.issued_at) ? nowIso : inv.issued_at,
-            updated_at: nowIso,
-          })
-          .eq("id", input.invoiceId)
-          .eq("clinic_id", clinicId)
-          .select("*")
-          .single();
-        if (adminRes.error || !adminRes.data) {
-          throw new Error(adminRes.error?.message || "Failed to update invoice.");
-        }
-        updatedInv = adminRes.data;
-      } catch (err: any) {
-        if (updateRes.error) throw new Error(updateRes.error.message || "Failed to update invoice.");
-      }
-    } else {
-      updatedInv = updateRes.data;
+      throw new Error(updateRes.error?.message || "Failed to update invoice.");
     }
+    const updatedInv = updateRes.data;
 
-    // 4. Atomic Item Replacement:
-    // Cleanly purge previous items for this invoice using caller RLS client with admin fallback.
-    // Ensures old unpriced or duplicate items can never survive or accumulate across saves/finalizations.
-    let delErr: any = null;
-    try {
-      const res = await db.from("invoice_items").delete().eq("invoice_id", input.invoiceId);
-      delErr = res?.error;
-    } catch (err: any) {
-      delErr = err;
-    }
-
-    if (delErr) {
-      try {
-        const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-        await supabaseAdmin.from("invoice_items").delete().eq("invoice_id", input.invoiceId);
-      } catch {
-        // Graceful fallback for mock tests
-      }
-    } else if (process.env['SUPABASE_SERVICE_ROLE_KEY']) {
-      // In live environments, double check for restrictive RLS silent 0-row delete
-      const { data: leftover } = await db
-        .from("invoice_items")
-        .select("id")
-        .eq("invoice_id", input.invoiceId)
-        .limit(1);
-
-      if (leftover && leftover.length > 0) {
-        try {
-          const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-          await supabaseAdmin.from("invoice_items").delete().eq("invoice_id", input.invoiceId);
-        } catch {
-          // Graceful fallback
-        }
-      }
+    // 4. Item Replacement using strictly caller RLS permissions (OWNER/STAFF granted DELETE/INSERT RLS).
+    const delRes = await db.from("invoice_items").delete().eq("invoice_id", input.invoiceId);
+    if (delRes?.error) {
+      throw new Error(delRes.error.message || "Failed to replace existing invoice items.");
     }
 
     const itemsToInsert = calculated.items.map((it) => ({
@@ -1374,16 +1456,17 @@ export async function updateInvoiceBilling(
       quantity: it.quantity,
       unit_price: it.unit_price,
       total: it.total,
+      is_free: Boolean(it.is_free),
     }));
 
-    const { error: itemsErr } = await db.from("invoice_items").insert(itemsToInsert);
+    let { error: itemsErr } = await db.from("invoice_items").insert(itemsToInsert);
+    if (itemsErr && (itemsErr.code === "42703" || itemsErr.message?.includes("is_free"))) {
+      const fallbackItems = itemsToInsert.map(({ is_free: _ignored, ...rest }) => rest);
+      const retryRes = await db.from("invoice_items").insert(fallbackItems as unknown as never);
+      itemsErr = retryRes.error;
+    }
     if (itemsErr) {
-      try {
-        const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-        await supabaseAdmin.from("invoice_items").insert(itemsToInsert);
-      } catch {
-        // Graceful fallback for mock tests
-      }
+      throw new Error(itemsErr.message || "Failed to save invoice line items.");
     }
 
     await db.from("audit_logs").insert({
@@ -1434,15 +1517,33 @@ export async function createDirectInvoice(
   await assertClinicMemberWithRoles(db, userId, clinicId, ["OWNER", "STAFF"]);
   const input = createDirectInvoiceSchema.parse(rawInput);
 
-  const { data: patient, error: patientErr } = await db
-    .from("patients")
-    .select("id, patient_number, first_name, last_name, phone")
-    .eq("id", input.patientId)
-    .eq("clinic_id", clinicId)
-    .single();
+  let patient: {
+    id: string;
+    patient_number: string;
+    first_name: string;
+    last_name: string | null;
+    phone: string | null;
+  } | null = null;
 
-  if (patientErr || !patient) {
-    throw new Error("Patient not found in this clinic.");
+  const isWalkIn = input.customerType === "WALK_IN";
+
+  if (isWalkIn) {
+    patient = null;
+  } else {
+    if (!input.patientId) {
+      throw new Error("Patient not found in this clinic.");
+    }
+    const { data: p, error: patientErr } = await db
+      .from("patients")
+      .select("id, patient_number, first_name, last_name, phone")
+      .eq("id", input.patientId)
+      .eq("clinic_id", clinicId)
+      .single();
+
+    if (patientErr || !p) {
+      throw new Error("Patient not found in this clinic.");
+    }
+    patient = p;
   }
 
   for (const it of input.items) {
@@ -1463,7 +1564,7 @@ export async function createDirectInvoice(
 
   if (input.finalize) {
     for (const it of calculated.items) {
-      if (it.unit_price <= 0) {
+      if (it.is_missing_price) {
         throw new Error(`Item '${it.description}' has a missing price. A valid unit price is required before finalizing.`);
       }
     }
@@ -1473,57 +1574,42 @@ export async function createDirectInvoice(
   const randPart = crypto.randomUUID().slice(0, 6).toUpperCase();
   const invoiceNumber = `INV-${datePart}-${randPart}`;
   const nowIso = new Date().toISOString();
-  const status = (input.finalize || !calculated.hasMissingPrices) ? "ISSUED" : "DRAFT";
+  const status = input.finalize ? "ISSUED" : "DRAFT";
 
-  let createdInv: InvoiceRow | null = null;
-  const invRes = await db
+  const invoiceInsertData: Record<string, unknown> = {
+    clinic_id: clinicId,
+    patient_id: patient?.id ?? null,
+    appointment_id: input.appointmentId || null,
+    invoice_number: invoiceNumber,
+    status,
+    subtotal: calculated.subtotal,
+    tax: 0,
+    discount: calculated.totalDiscount,
+    total_amount: calculated.totalAmount,
+    amount_paid: 0,
+    amount_due: calculated.totalAmount,
+    issued_at: status === "ISSUED" ? nowIso : null,
+    created_by: userId,
+    customer_type: isWalkIn ? "WALK_IN" : "PATIENT",
+    customer_name: isWalkIn ? (input.customerName?.trim() || null) : null,
+    customer_phone: isWalkIn ? (input.customerPhone?.trim() || null) : null,
+  };
+
+  let invRes = await db
     .from("invoices")
-    .insert({
-      clinic_id: clinicId,
-      patient_id: input.patientId,
-      appointment_id: input.appointmentId || null,
-      invoice_number: invoiceNumber,
-      status,
-      subtotal: calculated.subtotal,
-      tax: 0,
-      discount: calculated.totalDiscount,
-      total_amount: calculated.totalAmount,
-      amount_paid: 0,
-      amount_due: calculated.totalAmount,
-      issued_at: status === "ISSUED" ? nowIso : null,
-      created_by: userId,
-    })
+    .insert(invoiceInsertData as unknown as never)
     .select("*")
     .single();
 
-  if (invRes.error || !invRes.data) {
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const adminRes = await supabaseAdmin
-      .from("invoices")
-      .insert({
-        clinic_id: clinicId,
-        patient_id: input.patientId,
-        appointment_id: input.appointmentId || null,
-        invoice_number: invoiceNumber,
-        status,
-        subtotal: calculated.subtotal,
-        tax: 0,
-        discount: calculated.totalDiscount,
-        total_amount: calculated.totalAmount,
-        amount_paid: 0,
-        amount_due: calculated.totalAmount,
-        issued_at: status === "ISSUED" ? nowIso : null,
-        created_by: userId,
-      })
-      .select("*")
-      .single();
-    if (adminRes.error || !adminRes.data) {
-      throw new Error(adminRes.error?.message || "Failed to create invoice.");
-    }
-    createdInv = adminRes.data;
-  } else {
-    createdInv = invRes.data;
+  if (invRes.error && invRes.error.code === "42703") {
+    const { customer_type: _ct, customer_name: _cn, customer_phone: _cp, ...baseData } = invoiceInsertData;
+    invRes = await db.from("invoices").insert(baseData as unknown as never).select("*").single();
   }
+
+  if (invRes.error || !invRes.data) {
+    throw new Error(invRes.error?.message || "Failed to create invoice.");
+  }
+  const createdInv = invRes.data;
 
   const itemsToInsert = calculated.items.map((it) => ({
     invoice_id: createdInv.id,
@@ -1531,12 +1617,19 @@ export async function createDirectInvoice(
     quantity: it.quantity,
     unit_price: it.unit_price,
     total: it.total,
+    is_free: Boolean(it.is_free),
   }));
 
-  const { error: itemsErr } = await db.from("invoice_items").insert(itemsToInsert);
+  let { error: itemsErr } = await db.from("invoice_items").insert(itemsToInsert);
+  if (itemsErr && (itemsErr.code === "42703" || itemsErr.message?.includes("is_free"))) {
+    const fallbackItems = itemsToInsert.map(({ is_free: _ignored, ...rest }) => rest);
+    const retryRes = await db.from("invoice_items").insert(fallbackItems as unknown as never);
+    itemsErr = retryRes.error;
+  }
   if (itemsErr) {
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    await supabaseAdmin.from("invoice_items").insert(itemsToInsert);
+    // Best-effort cleanup via caller RLS before failing closed
+    await db.from("invoices").delete().eq("id", createdInv.id).eq("clinic_id", clinicId);
+    throw new Error(itemsErr.message || "Failed to save invoice line items.");
   }
 
   await db.from("audit_logs").insert({
@@ -1551,11 +1644,16 @@ export async function createDirectInvoice(
       discount: calculated.totalDiscount,
       total_amount: calculated.totalAmount,
       status,
+      customer_type: isWalkIn ? "WALK_IN" : "PATIENT",
+      customer_name: isWalkIn ? (input.customerName?.trim() || null) : null,
     },
   });
 
   return {
     ...createdInv,
+    customer_type: isWalkIn ? "WALK_IN" : "PATIENT",
+    customer_name: isWalkIn ? (input.customerName?.trim() || null) : null,
+    customer_phone: isWalkIn ? (input.customerPhone?.trim() || null) : null,
     patient,
     appointment: null,
     items: calculated.items.map((it, idx) => ({
@@ -1565,6 +1663,7 @@ export async function createDirectInvoice(
       quantity: it.quantity,
       unit_price: it.unit_price,
       total: it.total,
+      is_free: Boolean(it.is_free),
       created_at: nowIso,
     })),
     payments: [],
@@ -1604,14 +1703,14 @@ export async function listPatientAppointments(
   const { data: appts, error } = await q;
   if (error || !appts) return [];
 
-  const clinicIds = Array.from(new Set(appts.map((a: any) => a.clinic_id)));
+  const clinicIds = Array.from(new Set(appts.map((a) => a.clinic_id)));
   const nameMap = new Map<string, string>();
   for (const cId of clinicIds) {
     const map = await readDoctorNameMap(db, cId);
     map.forEach((val: string, key: string) => nameMap.set(key, val));
   }
 
-  return appts.map((a: any) => ({
+  return appts.map((a) => ({
     ...a,
     doctor: a.doctor
       ? {
@@ -1638,7 +1737,7 @@ export async function getPatientProfileSummary(
       phone: null,
       status: "ACTIVE",
     },
-    patientRecords: (patientsRes.data ?? []) as any,
+    patientRecords: (patientsRes.data ?? []) as unknown as never,
   };
 }
 
@@ -1696,7 +1795,7 @@ export async function listPatientInvoices(
     }
   }
 
-  return invoices.map((inv: any) => ({
+  return invoices.map((inv) => ({
     ...inv,
     items: itemsMap.get(inv.id) ?? [],
     payments: paymentsMap.get(inv.id) ?? [],
@@ -1731,7 +1830,7 @@ export async function listPatientPayments(
 
   const { data: payments, error } = await q;
   if (error || !payments) return [];
-  return payments as any;
+  return payments as unknown as never;
 }
 
 export async function getPatientMedicalHistory(
@@ -1816,11 +1915,11 @@ export async function getPatientMedicalHistory(
     listPatientPrescriptions(db, userId, clinicId),
   ]);
 
-  const consultations = (consultRes.data ?? []) as any[];
-  const vitalsRows = (vitalsRes.data ?? []) as any[];
+  const consultations = (consultRes.data ?? []) as unknown as Array<PatientMedicalHistoryEncounter & { doctor?: { user_id?: string | null } | null }>;
+  const vitalsRows = (vitalsRes.data ?? []) as unknown as PatientMedicalHistoryRecord["vitalsHistory"];
 
   // 5. Load doctor name maps for clinic IDs
-  const clinicIds = Array.from(new Set(consultations.map((c: any) => c.clinic_id)));
+  const clinicIds = Array.from(new Set(consultations.map((c) => c.clinic_id as string)));
   const nameMap = new Map<string, string>();
   for (const cId of clinicIds) {
     const map = await readDoctorNameMap(db, cId);
@@ -1828,23 +1927,28 @@ export async function getPatientMedicalHistory(
   }
 
   // 6. Map encounters
-  const encounters: PatientMedicalHistoryEncounter[] = consultations.map((c: any) => {
+  const encounters: PatientMedicalHistoryEncounter[] = consultations.map((c) => {
     const doctor = c.doctor
       ? {
           ...c.doctor,
-          display_name: nameMap.get(c.doctor.user_id) ?? "Doctor",
+          display_name: c.doctor.user_id ? nameMap.get(c.doctor.user_id) ?? "Doctor" : "Doctor",
         }
       : null;
 
     const linkedVitals = vitalsRows.find(
-      (v: any) =>
+      (v) =>
         (v.consultation_id && v.consultation_id === c.id) ||
         (c.appointment_id && v.appointment_id && v.appointment_id === c.appointment_id)
     ) ?? null;
 
-    const linkedPrescriptions = prescriptions.filter(
-      (rx) => rx.consultation_id === c.id || (rx.consultation && rx.consultation.id === c.id)
-    );
+    const linkedPrescriptions = prescriptions
+      .filter(
+        (rx) => rx.consultation_id === c.id || (rx.consultation && rx.consultation.id === c.id)
+      )
+      .map((rx) => ({
+        ...rx,
+        clinic: rx.clinic || c.clinic || null,
+      }));
 
     return {
       id: c.id,
@@ -1868,8 +1972,8 @@ export async function getPatientMedicalHistory(
     };
   });
 
-  const vitalsHistory = vitalsRows.map((v: any) => {
-    const linkedConsult = consultations.find((c: any) => c.id === v.consultation_id);
+  const vitalsHistory = vitalsRows.map((v) => {
+    const linkedConsult = consultations.find((c) => c.id === v.consultation_id);
     return {
       ...v,
       consultationDate: linkedConsult?.created_at ?? null,
@@ -1893,7 +1997,7 @@ export async function getPatientMedicalHistory(
           emergency_contact_name: primaryPatient.emergency_contact_name,
           emergency_contact_phone: primaryPatient.emergency_contact_phone,
           notes: primaryPatient.notes,
-          clinic: (primaryPatient as any).clinic ?? null,
+          clinic: (primaryPatient as unknown as { clinic?: { id: string; name: string } | null }).clinic ?? null,
         }
       : null,
     encounters,

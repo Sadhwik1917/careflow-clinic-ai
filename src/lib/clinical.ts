@@ -87,8 +87,22 @@ export const medicationItemSchema = z.object({
 
 export type MedicationItem = z.infer<typeof medicationItemSchema>;
 
+export interface ClinicBranding {
+  id: string;
+  name: string;
+  display_name?: string | null;
+  logo_url?: string | null;
+  address?: string | null;
+  city?: string | null;
+  state?: string | null;
+  postal_code?: string | null;
+  phone?: string | null;
+  email?: string | null;
+}
+
 export interface PrescriptionWithDetails extends PrescriptionRow {
   items: PrescriptionItemRow[];
+  clinic?: ClinicBranding | null;
   doctor?: {
     id: string;
     specialization: string;
@@ -159,11 +173,12 @@ export interface AppointmentClinicalContext {
     department: string | null;
     display_name: string;
   };
-  consultation: ConsultationRow;
-  prescription: PrescriptionRow;
+  consultation: ConsultationRow | null;
+  prescription: PrescriptionRow | null;
   medications: PrescriptionItemRow[];
   vitals: VitalsWithAliases | null;
   invoice: InvoiceRow | null;
+  clinic?: ClinicBranding | null;
 }
 
 // -------------------------------------------------------------
@@ -174,8 +189,11 @@ export const updateInvoiceItemInputSchema = z.object({
   id: z.string().optional(),
   description: z.string().trim().min(1, "Description is required").max(200),
   quantity: z.coerce.number().positive("Quantity must be greater than 0"),
-  unit_price: z.coerce.number().min(0, "Unit price cannot be negative"),
+  unit_price: z.coerce.number().min(0, "Unit price cannot be negative").default(0),
   discount: z.coerce.number().min(0, "Discount cannot be negative").default(0),
+  is_free: z.boolean().optional(),
+  isFree: z.boolean().optional(),
+  is_missing_price: z.boolean().optional(),
 });
 
 export type UpdateInvoiceItemInput = z.infer<typeof updateInvoiceItemInputSchema>;
@@ -192,16 +210,32 @@ export const updateInvoiceBillingSchema = z.object({
 
 export type UpdateInvoiceBillingInput = z.infer<typeof updateInvoiceBillingSchema>;
 
-export const createDirectInvoiceSchema = z.object({
-  clinicId: z.string().uuid(),
-  patientId: z.string().uuid(),
-  appointmentId: z.string().uuid().optional().nullable(),
-  items: z.array(updateInvoiceItemInputSchema).min(1, "Invoice must contain at least one item"),
-  discountType: z.enum(["FIXED", "PERCENTAGE"]).default("FIXED"),
-  discountValue: z.coerce.number().min(0, "Discount cannot be negative").default(0),
-  finalize: z.boolean().default(false),
-  notes: z.string().trim().max(500).optional().nullable(),
-});
+export const createDirectInvoiceSchema = z
+  .object({
+    clinicId: z.string().uuid(),
+    customerType: z.enum(["PATIENT", "WALK_IN"]).default("PATIENT"),
+    patientId: z.string().uuid().optional().nullable(),
+    customerName: z.string().trim().max(100).optional().nullable(),
+    customerPhone: z.string().trim().max(20).optional().nullable(),
+    appointmentId: z.string().uuid().optional().nullable(),
+    items: z.array(updateInvoiceItemInputSchema).min(1, "Invoice must contain at least one item"),
+    discountType: z.enum(["FIXED", "PERCENTAGE"]).default("FIXED"),
+    discountValue: z.coerce.number().min(0, "Discount cannot be negative").default(0),
+    finalize: z.boolean().default(false),
+    notes: z.string().trim().max(500).optional().nullable(),
+  })
+  .refine(
+    (data) => {
+      if (data.customerType === "PATIENT") {
+        return Boolean(data.patientId);
+      }
+      return true;
+    },
+    {
+      message: "Patient selection is required for patient invoices",
+      path: ["patientId"],
+    }
+  );
 
 export type CreateDirectInvoiceInput = z.infer<typeof createDirectInvoiceSchema>;
 

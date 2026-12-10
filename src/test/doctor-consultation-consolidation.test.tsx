@@ -1,4 +1,6 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Database } from "@/integrations/supabase/types";
 import { render, screen, cleanup } from "@testing-library/react";
 import { navigation, pageMetadata } from "@/lib/navigation";
 import { routeTree } from "@/routeTree.gen";
@@ -37,16 +39,31 @@ const doctorId = "22222222-2222-4222-8222-222222222222";
 const queueId = "44444444-4444-4444-8444-444444444444";
 const userId = "66666666-6666-4666-8666-666666666666";
 
+interface MockQueuePatientRow {
+  id: string;
+  clinic_id: string;
+  doctor_profile_id: string;
+  status: string;
+  queue_number: number;
+}
+
+interface MockQueueBuilder {
+  eq: ReturnType<typeof vi.fn>;
+  order: ReturnType<typeof vi.fn>;
+  limit: ReturnType<typeof vi.fn>;
+  maybeSingle: ReturnType<typeof vi.fn>;
+}
+
 function makeMockDb(options: {
   role?: "OWNER" | "DOCTOR" | "STAFF";
-  queueEntries?: any[];
-  activePatient?: any;
-  nextPatient?: any;
-  leaveRow?: any;
+  queueEntries?: MockQueuePatientRow[];
+  activePatient?: MockQueuePatientRow | null;
+  nextPatient?: MockQueuePatientRow | null;
+  leaveRow?: Record<string, unknown>;
 } = {}) {
   const role = options.role ?? "DOCTOR";
 
-  const db: any = {
+  const db = {
     rpc: vi.fn(async (name: string) => {
       if (name === "clinic_is_operational") {
         return { data: true, error: null };
@@ -174,7 +191,7 @@ function makeMockDb(options: {
       if (table === "queue_entries") {
         return {
           select: vi.fn(() => {
-            const builder: any = {
+            const builder: MockQueueBuilder = {
               eq: vi.fn(() => builder),
               order: vi.fn(() => builder),
               limit: vi.fn(() => builder),
@@ -261,7 +278,7 @@ function makeMockDb(options: {
     }),
   };
 
-  return { db };
+  return { db: db as unknown as SupabaseClient<Database> };
 }
 
 describe("Doctor Consultation and Queue Consolidation", () => {

@@ -16,6 +16,7 @@ import {
   User,
   Activity,
   CircleUserRound,
+  CalendarOff,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -29,7 +30,9 @@ import {
   clinicHoursQuery,
   myDoctorProfileQuery,
 } from "@/lib/appointment-queries";
+import { myPresenceQuery } from "@/lib/attendance-queries";
 import { doctorPrescriptionsQuery } from "@/lib/clinical-queries";
+import { LivePresenceWidget } from "./live-presence-widget";
 import {
   appointmentStatusLabel,
   formatQueueNumber,
@@ -37,7 +40,10 @@ import {
   getClinicLocalDate,
   getAppointmentRescheduleInfo,
   type AppointmentStatus,
+  type DoctorAvailabilityConfig,
+  type DoctorLeaveItem,
 } from "@/lib/appointments";
+import { DoctorLeaveDialog } from "./doctor-leave-dialog";
 
 interface DoctorDashboardViewProps {
   userId: string;
@@ -45,6 +51,8 @@ interface DoctorDashboardViewProps {
 }
 
 export function DoctorDashboardView({ userId, clinicId }: DoctorDashboardViewProps) {
+  const [showLeaveDialog, setShowLeaveDialog] = React.useState(false);
+
   // Clinic metadata for timezone & operating hours
   const { data: clinicHoursData } = useQuery(clinicHoursQuery(userId, clinicId));
   const timeZone = clinicHoursData?.timezone || "Asia/Kolkata";
@@ -88,6 +96,23 @@ export function DoctorDashboardView({ userId, clinicId }: DoctorDashboardViewPro
   const appointments = appointmentsData?.rows ?? [];
   const totalAssignedToday = appointmentsData?.count ?? appointments.length;
 
+  // Derived doctor availability & leave status
+  const { data: myPresence } = useQuery({
+    ...myPresenceQuery(userId, clinicId),
+    enabled: Boolean(userId) && Boolean(clinicId),
+  });
+
+  const avail = (doctorProfile?.availability && typeof doctorProfile.availability === "object"
+    ? (doctorProfile.availability as Record<string, unknown>)
+    : {}) as DoctorAvailabilityConfig;
+  const leaves: DoctorLeaveItem[] = avail.leaves || [];
+  const isLeaveToday =
+    Boolean(myPresence?.isOnApprovedLeave) ||
+    leaves.some((l) => l.date === todayStr && l.status === "APPROVED");
+  const presenceStatus: "AVAILABLE" | "BUSY" | "AWAY" = isLeaveToday
+    ? "BUSY"
+    : myPresence?.status ?? "AWAY";
+
   return (
     <div className="space-y-8">
       {/* Page Title & Actions */}
@@ -101,6 +126,34 @@ export function DoctorDashboardView({ userId, clinicId }: DoctorDashboardViewPro
                 {doctorProfile.specialization || "Physician"}
               </StatusBadge>
             )}
+            <StatusBadge
+              tone={
+                isLeaveToday
+                  ? "warning"
+                  : presenceStatus === "AVAILABLE"
+                    ? "success"
+                    : presenceStatus === "AWAY"
+                      ? "warning"
+                      : "danger"
+              }
+            >
+              {isLeaveToday
+                ? "On Leave"
+                : presenceStatus === "AVAILABLE"
+                  ? "Available"
+                  : presenceStatus === "AWAY"
+                    ? "Away"
+                    : "Busy"}
+            </StatusBadge>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setShowLeaveDialog(true)}
+              className="gap-1.5"
+            >
+              <CalendarOff className="size-4" />
+              Apply Leave
+            </Button>
             <Button asChild size="sm">
               <Link to="/doctor/consultations">
                 <ClipboardList className="mr-2 size-4" /> Go to consultations
@@ -108,6 +161,13 @@ export function DoctorDashboardView({ userId, clinicId }: DoctorDashboardViewPro
             </Button>
           </div>
         }
+      />
+
+      {/* Compact Live Attendance & Presence Time Widget (read-only; status changed via profile menu) */}
+      <LivePresenceWidget
+        userId={userId}
+        clinicId={clinicId}
+        isOnApprovedLeave={isLeaveToday}
       />
 
       {/* Active Consultation Spotlight */}
@@ -473,8 +533,77 @@ export function DoctorDashboardView({ userId, clinicId }: DoctorDashboardViewPro
               )}
             </CardContent>
           </Card>
+
+          {/* Planned Leaves Card */}
+          <Card className="rounded-lg shadow-sm">
+            <CardHeader className="flex flex-row items-center justify-between pb-3">
+              <div>
+                <CardTitle className="text-base font-semibold">Planned leaves</CardTitle>
+                <CardDescription className="text-xs">
+                  Leave requests &amp; approvals
+                </CardDescription>
+              </div>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setShowLeaveDialog(true)}
+                className="text-primary hover:text-primary gap-1"
+              >
+                <CalendarOff className="size-3.5" />
+                Apply
+              </Button>
+            </CardHeader>
+            <CardContent>
+              {leaves.length === 0 ? (
+                <EmptyState
+                  title="No leave requests"
+                  description="When you apply for planned leave, your request status will appear here."
+                  icon={CalendarOff}
+                  className="min-h-32 py-3"
+                />
+              ) : (
+                <div className="space-y-2">
+                  {leaves.slice(0, 3).map((l) => (
+                    <div
+                      key={l.id}
+                      className="flex items-center justify-between rounded-md border p-2.5 text-xs"
+                    >
+                      <div>
+                        <p className="font-medium text-foreground">{l.date}</p>
+                        <p className="text-[11px] text-muted-foreground truncate max-w-44">
+                          {l.reason || "Planned absence"}
+                        </p>
+                      </div>
+                      <StatusBadge
+                        tone={
+                          l.status === "APPROVED"
+                            ? "success"
+                            : l.status === "REJECTED"
+                              ? "danger"
+                              : "warning"
+                        }
+                      >
+                        {l.status === "APPROVED"
+                          ? "Approved"
+                          : l.status === "REJECTED"
+                            ? "Rejected"
+                            : "Pending"}
+                      </StatusBadge>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
         </div>
       </div>
+
+      <DoctorLeaveDialog
+        open={showLeaveDialog}
+        onOpenChange={setShowLeaveDialog}
+        clinicId={clinicId}
+        userId={userId}
+      />
     </div>
   );
 }

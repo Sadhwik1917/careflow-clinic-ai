@@ -27,17 +27,17 @@ function createMockDb(options: {
   isOperational?: boolean;
   profileStatus?: string;
   memberStatus?: string;
-  doctorProfile?: any;
-  patientRecords?: any[];
-  appointments?: any[];
-  invoices?: any[];
+  doctorProfile?: Record<string, unknown>;
+  patientRecords?: Array<Record<string, unknown>>;
+  appointments?: Array<Record<string, unknown> & { patient_id?: string }>;
+  invoices?: Array<Record<string, unknown> & { patient_id?: string }>;
 }) {
   const role = options.role ?? "OWNER";
   const isOperational = options.isOperational ?? true;
   const profileStatus = options.profileStatus ?? "ACTIVE";
   const memberStatus = options.memberStatus ?? "ACTIVE";
 
-  const db: any = {
+  const db = {
     from: vi.fn((table: string) => {
       if (table === "profiles") {
         return {
@@ -120,7 +120,7 @@ function createMockDb(options: {
                 ]),
                 error: null,
               })),
-              then: (resolve: any) =>
+              then: (resolve: (val: { data: unknown; error: null }) => unknown) =>
                 resolve({
                   data: (options.patientRecords ?? [
                     {
@@ -160,7 +160,7 @@ function createMockDb(options: {
                     clinic: { id: clinicAId, name: "CareFlow Clinic A", phone: "+919876543210", address: "123 Health Ave" },
                     doctor: { id: doctorProfileId, specialization: "Cardiology", department: "Cardio", user_id: doctorUserId },
                   },
-                ]).filter((a: any) => ids.includes(a.patient_id)),
+                ]).filter((a) => typeof a.patient_id === "string" && ids.includes(a.patient_id)),
                 error: null,
               })),
             })),
@@ -196,7 +196,7 @@ function createMockDb(options: {
                     amount_due: 500,
                     issued_at: "2026-10-28T09:30:00Z",
                   },
-                ]).filter((i: any) => ids.includes(i.patient_id)),
+                ]).filter((i) => typeof i.patient_id === "string" && ids.includes(i.patient_id)),
                 error: null,
               })),
             })),

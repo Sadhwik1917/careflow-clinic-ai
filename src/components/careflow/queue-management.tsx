@@ -280,8 +280,8 @@ export function QueueManagement({ userId, clinicId, role }: QueueManagementProps
     },
   });
 
-  const doctors = doctorsData?.rows ?? [];
-  const queueEntries = queueData ?? [];
+  const doctors = useMemo(() => doctorsData?.rows ?? [], [doctorsData?.rows]);
+  const queueEntries = useMemo(() => queueData ?? [], [queueData]);
 
   // Filter eligible candidate doctors for reassignment (same specialization or clinical department)
   const eligibleReassignDoctors = useMemo(() => {

@@ -37,7 +37,11 @@ let mockQueryData = {
 };
 
 vi.mock("@/lib/patient-queries", () => ({
-  doctorPatientsQuery: (userId: string, clinicId: string, filters: any) => ({
+  doctorPatientsQuery: (
+    userId: string,
+    clinicId: string,
+    filters: Record<string, unknown>
+  ) => ({
     queryKey: ["doctor-patients", userId, clinicId, filters],
     queryFn: () => mockQueryData,
   }),
@@ -137,116 +141,136 @@ function createMockSupabase(options: {
   const assignedIds = options.assignedPatientIds ?? ["p1", "p2"];
 
   const from = (table: string) => {
-    const filters: Record<string, any> = {};
-    const chain: Record<string, any> = {};
+    const filters: Record<string, unknown> = {};
+    interface MockDoctorPatientChain {
+      select: (...args: unknown[]) => MockDoctorPatientChain;
+      eq: (col: string, val: unknown) => MockDoctorPatientChain;
+      in: (col: string, vals: unknown[]) => MockDoctorPatientChain;
+      order: (...args: unknown[]) => MockDoctorPatientChain;
+      or: (expr: string) => MockDoctorPatientChain;
+      limit: (...args: unknown[]) => MockDoctorPatientChain;
+      range: (
+        start: number,
+        end: number
+      ) => Promise<{ data: Patient[]; count: number; error: null }>;
+      maybeSingle: () => Promise<{ data: unknown; error: null }>;
+      then: <TResult1 = { data: unknown; count?: number; error: null }>(
+        onfulfilled?:
+          | ((value: { data: unknown; count?: number; error: null }) => TResult1 | PromiseLike<TResult1>)
+          | null
+      ) => Promise<TResult1>;
+    }
 
-    chain["select"] = (...args: any[]) => {
-      calls.push([`${table}.select`, args]);
-      return chain;
-    };
-    chain["eq"] = (...args: any[]) => {
-      calls.push([`${table}.eq`, args]);
-      filters[args[0]] = args[1];
-      return chain;
-    };
-    chain["in"] = (...args: any[]) => {
-      calls.push([`${table}.in`, args]);
-      filters[args[0]] = args[1];
-      return chain;
-    };
-    chain["order"] = (...args: any[]) => {
-      calls.push([`${table}.order`, args]);
-      return chain;
-    };
-    chain["or"] = (...args: any[]) => {
-      calls.push([`${table}.or`, args]);
-      filters["_or"] = args[0];
-      return chain;
-    };
-    chain["limit"] = (...args: any[]) => {
-      calls.push([`${table}.limit`, args]);
-      return chain;
-    };
-
-    chain["range"] = async (start: number, end: number) => {
-      calls.push([`${table}.range`, [start, end]]);
-      const allPatients = [patientRow1, patientRow2, patientRowUnrelated, patientRowOtherClinic];
-      const matched = allPatients.filter((p) => {
-        if (filters["clinic_id"] && p.clinic_id !== filters["clinic_id"]) return false;
-        if (filters["id"] && Array.isArray(filters["id"]) && !filters["id"].includes(p.id)) return false;
-        if (filters["_or"]) {
-          const match = (filters["_or"] as string).match(/%([^%]+)%/);
-          const token = match?.[1]?.toLowerCase() ?? "";
-          if (token) {
-            const fullName = `${p.first_name} ${p.last_name}`.toLowerCase();
-            const num = p.patient_number.toLowerCase();
-            if (!fullName.includes(token) && !num.includes(token)) return false;
+    const chain: MockDoctorPatientChain = {
+      select: (...args: unknown[]) => {
+        calls.push([`${table}.select`, args]);
+        return chain;
+      },
+      eq: (col: string, val: unknown) => {
+        calls.push([`${table}.eq`, [col, val]]);
+        filters[col] = val;
+        return chain;
+      },
+      in: (col: string, vals: unknown[]) => {
+        calls.push([`${table}.in`, [col, vals]]);
+        filters[col] = vals;
+        return chain;
+      },
+      order: (...args: unknown[]) => {
+        calls.push([`${table}.order`, args]);
+        return chain;
+      },
+      or: (expr: string) => {
+        calls.push([`${table}.or`, [expr]]);
+        filters["_or"] = expr;
+        return chain;
+      },
+      limit: (...args: unknown[]) => {
+        calls.push([`${table}.limit`, args]);
+        return chain;
+      },
+      range: async (start: number, end: number) => {
+        calls.push([`${table}.range`, [start, end]]);
+        const allPatients = [patientRow1, patientRow2, patientRowUnrelated, patientRowOtherClinic];
+        const matched = allPatients.filter((p) => {
+          if (filters["clinic_id"] && p.clinic_id !== filters["clinic_id"]) return false;
+          if (filters["id"] && Array.isArray(filters["id"]) && !filters["id"].includes(p.id))
+            return false;
+          if (typeof filters["_or"] === "string") {
+            const match = filters["_or"].match(/%([^%]+)%/);
+            const token = match?.[1]?.toLowerCase() ?? "";
+            if (token) {
+              const fullName = `${p.first_name} ${p.last_name}`.toLowerCase();
+              const num = p.patient_number.toLowerCase();
+              if (!fullName.includes(token) && !num.includes(token)) return false;
+            }
           }
+          return true;
+        });
+        const paged = matched.slice(start, end + 1);
+        return { data: paged, count: matched.length, error: null };
+      },
+      maybeSingle: async () => {
+        if (table === "profiles") {
+          return {
+            data: {
+              platform_role: options.platformRole ?? "USER",
+              status: options.profileStatus ?? "ACTIVE",
+            },
+            error: null,
+          };
         }
-        return true;
-      });
-      const paged = matched.slice(start, end + 1);
-      return { data: paged, count: matched.length, error: null };
-    };
-
-    chain["maybeSingle"] = async () => {
-      if (table === "profiles") {
-        return {
-          data: {
-            platform_role: options.platformRole ?? "USER",
-            status: options.profileStatus ?? "ACTIVE",
-          },
-          error: null,
-        };
-      }
-      if (table === "clinic_members") {
-        if (filters["clinic_id"] !== "c1") return { data: null, error: null };
-        return {
-          data: {
-            role: options.role ?? "DOCTOR",
-            status: options.memberStatus ?? "ACTIVE",
-          },
-          error: null,
-        };
-      }
-      if (table === "doctor_profiles") {
-        if (options.hasDoctorProfile === false) return { data: null, error: null };
-        if (filters["clinic_id"] !== "c1") return { data: null, error: null };
-        return {
-          data: {
-            id: "doc1",
-            status: options.doctorProfileStatus ?? "ACTIVE",
-          },
-          error: null,
-        };
-      }
-      if (table === "patients") {
-        const p = [patientRow1, patientRow2, patientRowUnrelated, patientRowOtherClinic].find(
-          (row) => row.id === filters["id"] && row.clinic_id === filters["clinic_id"]
-        );
-        return { data: p ?? null, error: null };
-      }
-      if (table === "appointments" || table === "consultations" || table === "queue_entries") {
-        if (filters["doctor_profile_id"] === "doc1" && assignedIds.includes(filters["patient_id"])) {
-          return { data: { id: "enc1" }, error: null };
+        if (table === "clinic_members") {
+          if (filters["clinic_id"] !== "c1") return { data: null, error: null };
+          return {
+            data: {
+              role: options.role ?? "DOCTOR",
+              status: options.memberStatus ?? "ACTIVE",
+            },
+            error: null,
+          };
+        }
+        if (table === "doctor_profiles") {
+          if (options.hasDoctorProfile === false) return { data: null, error: null };
+          if (filters["clinic_id"] !== "c1") return { data: null, error: null };
+          return {
+            data: {
+              id: "doc1",
+              status: options.doctorProfileStatus ?? "ACTIVE",
+            },
+            error: null,
+          };
+        }
+        if (table === "patients") {
+          const p = [patientRow1, patientRow2, patientRowUnrelated, patientRowOtherClinic].find(
+            (row) => row.id === filters["id"] && row.clinic_id === filters["clinic_id"]
+          );
+          return { data: p ?? null, error: null };
+        }
+        if (table === "appointments" || table === "consultations" || table === "queue_entries") {
+          if (
+            filters["doctor_profile_id"] === "doc1" &&
+            typeof filters["patient_id"] === "string" &&
+            assignedIds.includes(filters["patient_id"])
+          ) {
+            return { data: { id: "enc1" }, error: null };
+          }
+          return { data: null, error: null };
         }
         return { data: null, error: null };
-      }
-      return { data: null, error: null };
-    };
-
-    // For queries returning arrays like .select("patient_id")
-    chain["then"] = (onfulfilled: any) => {
-      if (table === "appointments" || table === "consultations" || table === "queue_entries") {
-        if (filters["doctor_profile_id"] === "doc1" && filters["clinic_id"] === "c1") {
-          return Promise.resolve({
-            data: assignedIds.map((id) => ({ patient_id: id })),
-            error: null,
-          }).then(onfulfilled);
+      },
+      then: (onfulfilled) => {
+        if (table === "appointments" || table === "consultations" || table === "queue_entries") {
+          if (filters["doctor_profile_id"] === "doc1" && filters["clinic_id"] === "c1") {
+            return Promise.resolve({
+              data: assignedIds.map((id) => ({ patient_id: id })),
+              error: null,
+            }).then(onfulfilled);
+          }
+          return Promise.resolve({ data: [], error: null }).then(onfulfilled);
         }
-        return Promise.resolve({ data: [], error: null }).then(onfulfilled);
-      }
-      return chain["range"](0, 19).then(onfulfilled);
+        return chain.range(0, 19).then(onfulfilled);
+      },
     };
 
     return chain;
