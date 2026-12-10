@@ -23,6 +23,7 @@ import { PageTitle } from "@/components/careflow/page-title";
 import { StatisticsCard } from "@/components/careflow/statistics-card";
 import { StatusBadge, EmptyState, LoadingState } from "@/components/careflow/feedback";
 import { InviteMemberDialog } from "@/components/careflow/invite-member-dialog";
+import { TeamPresenceCard } from "@/components/careflow/team-presence-card";
 import { toast } from "@/lib/toast";
 import {
   appointmentsQuery,
@@ -147,12 +148,7 @@ export function ClinicOwnerDashboardView({ userId, clinicId }: ClinicOwnerDashbo
       <PageTitle
         title="Clinic overview"
         description="Comprehensive operational snapshot of today's schedule, live queue, team, and billing."
-        actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <StatusBadge tone={planBadgeTone}>{planBadgeLabel}</StatusBadge>
-            <InviteMemberDialog userId={userId} clinicId={clinicId} />
-          </div>
-        }
+        actions={<StatusBadge tone={planBadgeTone}>{planBadgeLabel}</StatusBadge>}
       />
 
       {/* Team Growth Banner */}
@@ -214,6 +210,9 @@ export function ClinicOwnerDashboardView({ userId, clinicId }: ClinicOwnerDashbo
           icon={Receipt}
         />
       </section>
+
+      {/* Team Presence & Attendance Monitoring */}
+      <TeamPresenceCard userId={userId} clinicId={clinicId} />
 
       {/* Main Operational Split Layout */}
       <div className="grid grid-cols-1 gap-8 xl:grid-cols-3">

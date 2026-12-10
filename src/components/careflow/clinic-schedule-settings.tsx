@@ -103,7 +103,7 @@ export function ClinicScheduleSettings({ userId, clinicId }: ClinicScheduleSetti
       await qc.invalidateQueries({ queryKey: ["clinic-hours", clinicId] });
       await qc.invalidateQueries({ queryKey: ["doctor-availability", clinicId] });
     },
-    onError: (err: any) => {
+    onError: (err: Error) => {
       setHoursError(err.message || "Failed to update operating hours.");
     },
   });
@@ -130,7 +130,7 @@ export function ClinicScheduleSettings({ userId, clinicId }: ClinicScheduleSetti
       await qc.invalidateQueries({ queryKey: ["appointments", clinicId] });
       await qc.invalidateQueries({ queryKey: ["doctor-availability", clinicId] });
     },
-    onError: (err: any) => {
+    onError: (err: Error) => {
       setClosureError(err.message || "Failed to update clinic date status.");
     },
   });

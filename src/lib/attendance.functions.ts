@@ -6,6 +6,9 @@ import {
   recordAttendanceSchema,
   attendanceQuerySchema,
   attendanceAnalyticsSchema,
+  presenceQuerySchema,
+  transitionPresenceSchema,
+  teamPresenceQuerySchema,
 } from "./attendance";
 
 /**
@@ -57,5 +60,40 @@ export const getAttendanceAnalyticsFn = createServerFn({ method: "POST" })
       data.startDate,
       data.endDate
     );
+  });
+
+/**
+ * Reads the authenticated doctor or staff member's live presence state,
+ * cumulative daily durations, and today's attendance status.
+ */
+export const getMyPresenceSummaryFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((i: unknown) => presenceQuerySchema.parse(i))
+  .handler(async ({ data, context }) => {
+    const s = await import("./attendance.server");
+    return s.readMyPresenceSummary(context.supabase, context.userId, data.clinicId);
+  });
+
+/**
+ * Transitions the authenticated doctor or staff member's presence status
+ * atomically on the backend using server-generated timestamps.
+ */
+export const transitionMyPresenceFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((i: unknown) => transitionPresenceSchema.parse(i))
+  .handler(async ({ data, context }) => {
+    const s = await import("./attendance.server");
+    return s.transitionMyPresence(context.supabase, context.userId, data);
+  });
+
+/**
+ * Reads live team presence and daily attendance durations for Clinic Owners.
+ */
+export const getTeamPresenceOverviewFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((i: unknown) => teamPresenceQuerySchema.parse(i))
+  .handler(async ({ data, context }) => {
+    const s = await import("./attendance.server");
+    return s.readTeamPresenceOverview(context.supabase, context.userId, data.clinicId, data.date);
   });
 

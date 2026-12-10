@@ -76,7 +76,7 @@ export function MarkDoctorAbsentDialog({
   const { data: doctorsData } = useQuery(
     doctorsQuery(userId, clinicId, { status: "ACTIVE", page: 0, search: "" })
   );
-  const doctors = doctorsData?.rows ?? [];
+  const doctors = React.useMemo(() => doctorsData?.rows ?? [], [doctorsData?.rows]);
 
   // Update doctor if prop changes or defaults
   React.useEffect(() => {
@@ -153,7 +153,7 @@ export function MarkDoctorAbsentDialog({
       setOpen(false);
       onSuccess?.();
     },
-    onError: (err: any) => {
+    onError: (err: Error) => {
       setError(err?.message || "Failed to mark doctor absent. Please try again.");
     },
   });
@@ -264,10 +264,10 @@ export function MarkDoctorAbsentDialog({
 
           {/* Warning for affected appointments */}
           {affectedAppointments && affectedAppointments.length > 0 && (
-            <div className="flex items-start gap-2.5 rounded-md border border-warning/30 bg-warning/10 p-3 text-xs text-warning-foreground">
-              <AlertTriangle className="size-4 shrink-0 text-warning" />
+            <div className="flex items-start gap-2.5 rounded-md border border-amber-500/30 bg-warning p-3 text-xs text-warning-foreground">
+              <AlertTriangle className="size-4 shrink-0 text-warning-foreground" />
               <div>
-                <p className="font-medium text-warning">
+                <p className="font-medium text-warning-foreground">
                   {affectedAppointments.length} appointment
                   {affectedAppointments.length === 1 ? "" : "s"} scheduled on this date
                 </p>

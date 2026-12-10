@@ -6,6 +6,7 @@ import {
   recordAttendance,
   readAttendanceForDate,
   readAttendanceAnalytics,
+  resolveDateRange,
 } from "@/lib/attendance.server";
 import {
   markDoctorAbsentSchema,
@@ -53,9 +54,49 @@ function makeFakeAttendanceDb(options: FakeDbOptions = {}) {
   const operational = options.operational ?? true;
   const active = options.active ?? true;
 
+  interface MockDoctorAvailability {
+    daily_overrides: Record<string, unknown>;
+    [key: string]: unknown;
+  }
+
+  interface MockAttendanceInsertPayload {
+    clinic_id?: string;
+    user_id?: string;
+    role?: "DOCTOR" | "STAFF";
+    date?: string;
+    status?: "PRESENT" | "ABSENT";
+    reason?: string | null;
+    recorded_by?: string;
+    [key: string]: unknown;
+  }
+
+  interface MockAttendanceUpdatePayload {
+    status?: "PRESENT" | "ABSENT";
+    reason?: string | null;
+    recorded_by?: string;
+    updated_at?: string;
+    availability?: MockDoctorAvailability;
+  }
+
+  interface MockAttendanceQueryBuilder {
+    select: ReturnType<typeof vi.fn>;
+    eq: ReturnType<typeof vi.fn>;
+    in: ReturnType<typeof vi.fn>;
+    neq: ReturnType<typeof vi.fn>;
+    gte: ReturnType<typeof vi.fn>;
+    lte: ReturnType<typeof vi.fn>;
+    order: ReturnType<typeof vi.fn>;
+    limit: ReturnType<typeof vi.fn>;
+    maybeSingle: () => Promise<{ data: unknown; error: null }>;
+    single: () => Promise<{ data: unknown; error: null }>;
+    insert: ReturnType<typeof vi.fn>;
+    update: ReturnType<typeof vi.fn>;
+    then: (resolve: (val: { data: unknown; count?: number; error: null }) => void) => void;
+  }
+
   const attendanceRecords = [...(options.initialAttendance ?? [])];
   const auditLogs: Array<Record<string, unknown>> = [];
-  const doctorAvailabilities: Record<string, any> = {
+  const doctorAvailabilities: Record<string, MockDoctorAvailability> = {
     [doctorProfileId]: { daily_overrides: {} },
   };
 
@@ -86,8 +127,13 @@ function makeFakeAttendanceDb(options: FakeDbOptions = {}) {
       let inStatuses: string[] | undefined;
       let neqStatus: string | undefined;
 
-      const builder: any = {
-        select: vi.fn((_columns?: string, _opts?: any) => builder),
+      const builder: MockAttendanceQueryBuilder = {
+        select: vi.fn(
+          (
+            _columns?: string,
+            _opts?: { count?: "exact" | "planned" | "estimated"; head?: boolean }
+          ) => builder
+        ),
         eq: vi.fn((col: string, val: unknown) => {
           filters[col] = val;
           return builder;
@@ -192,18 +238,18 @@ function makeFakeAttendanceDb(options: FakeDbOptions = {}) {
           return builder.maybeSingle();
         }),
 
-        insert: vi.fn((payload: any) => {
+        insert: vi.fn((payload: MockAttendanceInsertPayload) => {
           if (table === "clinic_attendance") {
             const id = "att-" + (attendanceRecords.length + 1);
             const newRow = {
               id,
-              clinic_id: payload.clinic_id,
-              user_id: payload.user_id,
-              role: payload.role,
-              date: payload.date,
-              status: payload.status,
+              clinic_id: payload.clinic_id ?? "",
+              user_id: payload.user_id ?? "",
+              role: payload.role ?? ("DOCTOR" as const),
+              date: payload.date ?? "",
+              status: payload.status ?? ("PRESENT" as const),
               reason: payload.reason ?? null,
-              recorded_by: payload.recorded_by,
+              recorded_by: payload.recorded_by ?? "",
               created_at: new Date().toISOString(),
               updated_at: new Date().toISOString(),
             };
@@ -223,7 +269,7 @@ function makeFakeAttendanceDb(options: FakeDbOptions = {}) {
           return Promise.resolve({ data: null, error: null });
         }),
 
-        update: vi.fn((payload: any) => {
+        update: vi.fn((payload: MockAttendanceUpdatePayload) => {
           if (table === "clinic_attendance") {
             return {
               eq: (field: string, val: string) => {
@@ -250,7 +296,9 @@ function makeFakeAttendanceDb(options: FakeDbOptions = {}) {
             return {
               eq: (_f1: string, _v1: string) => ({
                 eq: (_f2: string, v2: string) => {
-                  doctorAvailabilities[v2] = payload.availability;
+                  if (payload.availability) {
+                    doctorAvailabilities[v2] = payload.availability;
+                  }
                   return Promise.resolve({ error: null });
                 },
               }),
@@ -260,7 +308,7 @@ function makeFakeAttendanceDb(options: FakeDbOptions = {}) {
           return Promise.resolve({ data: null, error: null });
         }),
 
-        then: (resolve: any) => {
+        then: (resolve: (val: { data: unknown; count?: number; error: null }) => void) => {
           if (table === "doctor_profiles") {
             const rows = [
               {
@@ -531,8 +579,12 @@ describe("CAREFLOW AI — Attendance and Absence Management (Phase 1)", () => {
       // Audit log confirms correction
       expect(auditLogs).toHaveLength(1);
       expect(auditLogs[0]!["action"]).toBe("ATTENDANCE_CORRECTED");
-      expect((auditLogs[0]!["metadata"] as any).previous_status).toBe("ABSENT");
-      expect((auditLogs[0]!["metadata"] as any).status).toBe("PRESENT");
+      const meta = auditLogs[0]!["metadata"] as {
+        previous_status?: string;
+        status?: string;
+      };
+      expect(meta.previous_status).toBe("ABSENT");
+      expect(meta.status).toBe("PRESENT");
     });
 
     it("allows owner to record and correct staff attendance", async () => {
@@ -676,6 +728,122 @@ describe("CAREFLOW AI — Attendance and Absence Management (Phase 1)", () => {
       const day30 = analytics.dailyTrends.find((t) => t.date === "2026-10-30");
       expect(day30?.doctorsPresent).toBe(1);
       expect(day30?.staffPresent).toBe(1);
+    });
+
+    it("preserves explicit custom date ranges and handles reversed date inputs gracefully", async () => {
+      const { db } = makeFakeAttendanceDb({
+        initialAttendance: [
+          {
+            id: "att-rev-1",
+            clinic_id: clinicId,
+            user_id: doctorUserId,
+            role: "DOCTOR",
+            date: "2026-10-15",
+            status: "ABSENT",
+            reason: "Doctor sick leave",
+            recorded_by: ownerId,
+            created_at: "2026-10-15T00:00:00Z",
+            updated_at: "2026-10-15T00:00:00Z",
+          },
+        ],
+      });
+
+      // Pass reversed dates: startDate > endDate
+      const analytics = await readAttendanceAnalytics(
+        db,
+        ownerId,
+        clinicId,
+        "custom",
+        "2026-10-20",
+        "2026-10-10"
+      );
+
+      expect(analytics.range).toBe("custom");
+      expect(analytics.startDate).toBe("2026-10-10");
+      expect(analytics.endDate).toBe("2026-10-20");
+      expect(analytics.totalDays).toBe(11);
+      expect(analytics.doctors.totalAbsentCount).toBe(1);
+      expect(analytics.dailyTrends).toHaveLength(11);
+    });
+
+    it("preserves explicit 30-day date ranges without overriding with today", async () => {
+      const { db } = makeFakeAttendanceDb({
+        initialAttendance: [
+          {
+            id: "att-30-1",
+            clinic_id: clinicId,
+            user_id: doctorUserId,
+            role: "DOCTOR",
+            date: "2026-09-10",
+            status: "PRESENT",
+            reason: null,
+            recorded_by: ownerId,
+            created_at: "2026-09-10T00:00:00Z",
+            updated_at: "2026-09-10T00:00:00Z",
+          },
+        ],
+      });
+
+      const analytics = await readAttendanceAnalytics(
+        db,
+        ownerId,
+        clinicId,
+        "30d",
+        "2026-09-01",
+        "2026-09-30"
+      );
+
+      expect(analytics.range).toBe("30d");
+      expect(analytics.startDate).toBe("2026-09-01");
+      expect(analytics.endDate).toBe("2026-09-30");
+      expect(analytics.totalDays).toBe(30);
+      expect(analytics.doctors.totalPresentCount).toBe(1);
+    });
+
+    it("verifies resolveDateRange unit helper across presets and partial dates", () => {
+      // 1. Explicit start and end dates are always preserved
+      expect(resolveDateRange("7d", "2026-11-05", "2026-10-01", "2026-10-07")).toEqual({
+        start: "2026-10-01",
+        end: "2026-10-07",
+      });
+      expect(resolveDateRange("30d", "2026-11-05", "2026-10-01", "2026-10-30")).toEqual({
+        start: "2026-10-01",
+        end: "2026-10-30",
+      });
+      expect(resolveDateRange("custom", "2026-11-05", "2026-10-01", "2026-10-15")).toEqual({
+        start: "2026-10-01",
+        end: "2026-10-15",
+      });
+
+      // 2. Reversed dates are normalized (start <= end)
+      expect(resolveDateRange("7d", "2026-11-05", "2026-10-07", "2026-10-01")).toEqual({
+        start: "2026-10-01",
+        end: "2026-10-07",
+      });
+
+      // 3. Default relative 7d and 30d without explicit dates use todayStr
+      expect(resolveDateRange("7d", "2026-11-05")).toEqual({
+        start: "2026-10-30",
+        end: "2026-11-05",
+      });
+      expect(resolveDateRange("30d", "2026-11-05")).toEqual({
+        start: "2026-10-07",
+        end: "2026-11-05",
+      });
+
+      // 4. Single explicit dates with presets
+      expect(resolveDateRange("7d", "2026-11-05", undefined, "2026-10-30")).toEqual({
+        start: "2026-10-24",
+        end: "2026-10-30",
+      });
+      expect(resolveDateRange("7d", "2026-11-05", "2026-10-24", undefined)).toEqual({
+        start: "2026-10-24",
+        end: "2026-10-30",
+      });
+      expect(resolveDateRange("today", "2026-11-05", "2026-10-24")).toEqual({
+        start: "2026-10-24",
+        end: "2026-10-24",
+      });
     });
   });
 

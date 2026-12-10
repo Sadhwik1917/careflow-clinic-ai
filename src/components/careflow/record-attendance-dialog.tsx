@@ -105,7 +105,7 @@ export function RecordAttendanceDialog({
       setOpen(false);
       onSuccess?.();
     },
-    onError: (err: any) => {
+    onError: (err: Error) => {
       setError(err?.message || "Failed to save attendance record.");
     },
   });
@@ -123,9 +123,9 @@ export function RecordAttendanceDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-base font-semibold">
             {status === "PRESENT" ? (
-              <UserCheck className="size-5 text-success" />
+              <UserCheck className="size-5 text-success-foreground" />
             ) : (
-              <UserX className="size-5 text-destructive" />
+              <UserX className="size-5 text-red-700 dark:text-red-300" />
             )}
             Attendance: {memberName}
           </DialogTitle>
@@ -172,12 +172,12 @@ export function RecordAttendanceDialog({
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="PRESENT">
-                  <div className="flex items-center gap-2 text-success font-medium">
+                  <div className="flex items-center gap-2 text-success-foreground font-medium">
                     <CheckCircle2 className="size-4" /> Present
                   </div>
                 </SelectItem>
                 <SelectItem value="ABSENT">
-                  <div className="flex items-center gap-2 text-destructive font-medium">
+                  <div className="flex items-center gap-2 text-red-700 dark:text-red-300 font-medium">
                     <UserX className="size-4" /> Absent
                   </div>
                 </SelectItem>

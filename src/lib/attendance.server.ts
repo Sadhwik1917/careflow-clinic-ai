@@ -2,7 +2,12 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/integrations/supabase/types";
 import { assertTeamOwner, resolveClinicMemberNameMap } from "./team.server";
 import { getClinicMetadata, getAffectedAppointments } from "./appointments.server";
-import { getClinicLocalDate, type DoctorAvailabilityConfig } from "./appointments";
+import {
+  clinicLocalToUtc,
+  getClinicDayUtcRange,
+  getClinicLocalDate,
+  type DoctorAvailabilityConfig,
+} from "./appointments";
 import type {
   AttendanceRecord,
   AttendanceSummary,
@@ -10,8 +15,14 @@ import type {
   AttendanceMemberItem,
   AttendanceAnalyticsResult,
   AttendanceDayTrend,
+  AttendanceDisplayStatus,
   MarkDoctorAbsentInput,
   RecordAttendanceInput,
+  MemberPresenceSummary,
+  PresenceStatus,
+  TeamPresenceMemberItem,
+  TeamPresenceOverview,
+  TransitionPresenceInput,
 } from "./attendance";
 
 type Client = SupabaseClient<Database>;
@@ -142,7 +153,7 @@ export async function markDoctorAbsent(
 
   await db
     .from("doctor_profiles")
-    .update({ availability: nextAvail as any })
+    .update({ availability: nextAvail as unknown as never })
     .eq("clinic_id", input.clinicId)
     .eq("id", input.doctorProfileId);
 
@@ -288,7 +299,7 @@ export async function recordAttendance(
 
       await db
         .from("doctor_profiles")
-        .update({ availability: { ...currentAvail, daily_overrides: overrides } as any })
+        .update({ availability: { ...currentAvail, daily_overrides: overrides } as unknown as never })
         .eq("clinic_id", input.clinicId)
         .eq("id", doctor.id);
     }
@@ -422,29 +433,61 @@ export async function readAttendanceForDate(
 }
 
 /**
- * Calculates date range boundaries based on range preset or custom dates.
+ * Helper to offset a YYYY-MM-DD date string by a given number of days in UTC.
  */
-function resolveDateRange(
+export function shiftDateStr(dateStr: string, daysOffset: number): string {
+  const d = new Date(dateStr + "T00:00:00Z");
+  d.setUTCDate(d.getUTCDate() + daysOffset);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * Calculates date range boundaries based on range preset or custom dates.
+ * Preserves explicit date ranges when provided.
+ */
+export function resolveDateRange(
   range: "today" | "7d" | "30d" | "custom",
   todayStr: string,
   startDate?: string,
   endDate?: string
 ): { start: string; end: string } {
-  if (range === "custom" && startDate && endDate) {
-    return { start: startDate, end: endDate };
+  // If explicit start and end dates are provided, preserve them regardless of range preset
+  if (startDate && endDate) {
+    const [start, end] = startDate <= endDate ? [startDate, endDate] : [endDate, startDate];
+    return { start, end };
   }
 
-  const today = new Date(todayStr + "T00:00:00Z");
-
+  // Single day preset
   if (range === "today") {
-    return { start: todayStr, end: todayStr };
+    const single = startDate ?? endDate ?? todayStr;
+    return { start: single, end: single };
   }
 
-  const daysBack = range === "7d" ? 6 : 29;
-  const start = new Date(today.getTime() - daysBack * 86_400_000);
-  const startStr = start.toISOString().slice(0, 10);
+  // 7-day preset
+  if (range === "7d") {
+    if (endDate && !startDate) {
+      return { start: shiftDateStr(endDate, -6), end: endDate };
+    }
+    if (startDate && !endDate) {
+      return { start: startDate, end: shiftDateStr(startDate, 6) };
+    }
+    return { start: shiftDateStr(todayStr, -6), end: todayStr };
+  }
 
-  return { start: startStr, end: todayStr };
+  // 30-day preset
+  if (range === "30d") {
+    if (endDate && !startDate) {
+      return { start: shiftDateStr(endDate, -29), end: endDate };
+    }
+    if (startDate && !endDate) {
+      return { start: startDate, end: shiftDateStr(startDate, 29) };
+    }
+    return { start: shiftDateStr(todayStr, -29), end: todayStr };
+  }
+
+  // Custom preset with partial or no dates
+  const single = startDate ?? endDate ?? todayStr;
+  return { start: single, end: single };
 }
 
 /**
@@ -573,5 +616,466 @@ export async function readAttendanceAnalytics(
     },
     dailyTrends,
     latestSummary,
+  };
+}
+
+/**
+ * Asserts caller is an active DOCTOR or STAFF member of an operational clinic.
+ */
+export async function assertClinicPresenceMember(
+  db: Client,
+  userId: string,
+  clinicId: string
+): Promise<{ role: "DOCTOR" | "STAFF" }> {
+  const [p, m, op] = await Promise.all([
+    db.from("profiles").select("platform_role,status").eq("id", userId).maybeSingle(),
+    db
+      .from("clinic_members")
+      .select("role,status")
+      .eq("user_id", userId)
+      .eq("clinic_id", clinicId)
+      .maybeSingle(),
+    db.rpc("clinic_is_operational", { p_clinic: clinicId }),
+  ]);
+
+  if (
+    p.error ||
+    m.error ||
+    op.error ||
+    p.data?.status !== "ACTIVE" ||
+    p.data?.platform_role !== "USER" ||
+    m.data?.status !== "ACTIVE" ||
+    op.data !== true ||
+    (m.data?.role !== "DOCTOR" && m.data?.role !== "STAFF")
+  ) {
+    throw new Error("Presence workspace is unavailable for this clinic.");
+  }
+
+  return { role: m.data.role };
+}
+
+export interface SplitIntervalSegment {
+  clinicDate: string;
+  startedAt: string;
+  endedAt: string;
+  durationSeconds: number;
+}
+
+/**
+ * Splits a UTC interval [startedAtIso, endedAtIso) at clinic-timezone midnight boundaries
+ * so durations are attributed to the exact clinic-local dates.
+ */
+export function splitIntervalByClinicDate(
+  startedAtIso: string,
+  endedAtIso: string,
+  timeZone: string = "Asia/Kolkata"
+): SplitIntervalSegment[] {
+  const startMs = Date.parse(startedAtIso);
+  const endMs = Date.parse(endedAtIso);
+  if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs <= startMs) {
+    return [];
+  }
+
+  const segments: SplitIntervalSegment[] = [];
+  let currentDate = getClinicLocalDate(new Date(startMs), timeZone);
+  const endDate = getClinicLocalDate(new Date(endMs - 1), timeZone);
+
+  while (currentDate <= endDate) {
+    const dayStartMs = clinicLocalToUtc(currentDate, "00:00", timeZone).getTime();
+    const nextDate = shiftDateStr(currentDate, 1);
+    const dayEndMs = clinicLocalToUtc(nextDate, "00:00", timeZone).getTime();
+
+    const segStartMs = Math.max(startMs, dayStartMs);
+    const segEndMs = Math.min(endMs, dayEndMs);
+
+    if (segEndMs > segStartMs) {
+      segments.push({
+        clinicDate: currentDate,
+        startedAt: new Date(segStartMs).toISOString(),
+        endedAt: new Date(segEndMs).toISOString(),
+        durationSeconds: Math.max(0, Math.round((segEndMs - segStartMs) / 1000)),
+      });
+    }
+
+    currentDate = nextDate;
+  }
+
+  return segments;
+}
+
+function sumIntervalSeconds(
+  intervals: Array<{ status: string; duration_seconds: number }>
+): { available: number; busy: number; away: number } {
+  let available = 0;
+  let busy = 0;
+  let away = 0;
+  for (const row of intervals) {
+    const secs = Math.max(0, Number(row.duration_seconds) || 0);
+    if (row.status === "AVAILABLE") available += secs;
+    else if (row.status === "BUSY") busy += secs;
+    else if (row.status === "AWAY") away += secs;
+  }
+  return { available, busy, away };
+}
+
+/**
+ * Reads the authenticated doctor or staff member's live presence state,
+ * cumulative daily durations, and attendance status for today in the clinic's timezone.
+ */
+export async function readMyPresenceSummary(
+  db: Client,
+  userId: string,
+  clinicId: string,
+  now: Date = new Date()
+): Promise<MemberPresenceSummary> {
+  const { role } = await assertClinicPresenceMember(db, userId, clinicId);
+  const { timezone } = await getClinicMetadata(db, clinicId);
+  const clinicDate = getClinicLocalDate(now, timezone);
+  const { start: dayStartIso } = getClinicDayUtcRange(clinicDate, timezone);
+  const dayStartMs = Date.parse(dayStartIso);
+
+  const [presenceRes, intervalsRes, attendanceRes, docRes] = await Promise.all([
+    db
+      .from("clinic_member_presence")
+      .select("status, status_started_at, clinic_date")
+      .eq("clinic_id", clinicId)
+      .eq("user_id", userId)
+      .maybeSingle(),
+    db
+      .from("clinic_presence_intervals")
+      .select("status, duration_seconds")
+      .eq("clinic_id", clinicId)
+      .eq("user_id", userId)
+      .eq("clinic_date", clinicDate),
+    db
+      .from("clinic_attendance")
+      .select("status, check_in_at")
+      .eq("clinic_id", clinicId)
+      .eq("user_id", userId)
+      .eq("date", clinicDate)
+      .maybeSingle(),
+    role === "DOCTOR"
+      ? db
+          .from("doctor_profiles")
+          .select("availability")
+          .eq("clinic_id", clinicId)
+          .eq("user_id", userId)
+          .maybeSingle()
+      : Promise.resolve({ data: null, error: null }),
+  ]);
+
+  if (presenceRes.error) throw new Error("Could not load member presence state.");
+  if (intervalsRes.error) throw new Error("Could not load presence duration intervals.");
+  if (attendanceRes.error) throw new Error("Could not load attendance record.");
+  if (docRes.error) throw new Error("Could not load doctor profile.");
+
+  const availConfig = (docRes.data?.availability && typeof docRes.data.availability === "object"
+    ? (docRes.data.availability as Record<string, unknown>)
+    : {}) as DoctorAvailabilityConfig;
+  const isOnApprovedLeave = (availConfig.leaves ?? []).some(
+    (l) => l.date === clinicDate && l.status === "APPROVED"
+  );
+
+  const closed = sumIntervalSeconds(intervalsRes.data ?? []);
+  const presenceRow = presenceRes.data;
+
+  let status: PresenceStatus = "AWAY";
+  let hasActiveSession = false;
+  let statusStartedAt: string | null = null;
+  let effectiveStartedAt: string | null = null;
+
+  // A member's session applies only to its clinic_date; every new clinic day defaults to AWAY starting at clinic-local midnight
+  if (presenceRow && presenceRow.clinic_date === clinicDate) {
+    const rawStatus = presenceRow.status;
+    if (rawStatus === "AVAILABLE" || rawStatus === "BUSY" || rawStatus === "AWAY") {
+      status = rawStatus;
+      hasActiveSession = true;
+      statusStartedAt = presenceRow.status_started_at;
+      const startMs = Date.parse(presenceRow.status_started_at);
+      effectiveStartedAt = !Number.isNaN(startMs)
+        ? new Date(Math.max(startMs, dayStartMs)).toISOString()
+        : presenceRow.status_started_at;
+    }
+  } else {
+    // New clinic day or first-time presence: defaults to AWAY starting at clinic-local midnight
+    status = "AWAY";
+    hasActiveSession = true;
+    statusStartedAt = dayStartIso;
+    effectiveStartedAt = dayStartIso;
+  }
+
+  return {
+    clinicId,
+    userId,
+    role,
+    clinicDate,
+    timezone,
+    status: isOnApprovedLeave ? "BUSY" : status,
+    hasActiveSession: isOnApprovedLeave ? false : hasActiveSession,
+    isOnApprovedLeave,
+    statusStartedAt: isOnApprovedLeave ? null : statusStartedAt,
+    effectiveStartedAt: isOnApprovedLeave ? null : effectiveStartedAt,
+    serverNow: now.toISOString(),
+    closedAvailableSeconds: closed.available,
+    closedBusySeconds: closed.busy,
+    closedAwaySeconds: closed.away,
+    attendanceStatus: (attendanceRes.data?.status as AttendanceDisplayStatus) || "UNRECORDED",
+    checkInAt: attendanceRes.data?.check_in_at ?? null,
+  };
+}
+
+/**
+ * Transitions the authenticated doctor or staff member's presence status atomically
+ * via the transition_member_presence Postgres RPC.
+ */
+export async function transitionMyPresence(
+  db: Client,
+  userId: string,
+  input: TransitionPresenceInput
+): Promise<MemberPresenceSummary> {
+  await assertClinicPresenceMember(db, userId, input.clinicId);
+
+  const rpcArgs: Database["public"]["Functions"]["transition_member_presence"]["Args"] = {
+    p_clinic_id: input.clinicId,
+    p_expected_status: input.expectedStatus ?? null,
+    p_new_status: input.status,
+  };
+
+  const { data, error } = await db.rpc("transition_member_presence", rpcArgs);
+  if (error || !data || typeof data !== "object") {
+    throw new Error(error?.message || "Could not update presence status.");
+  }
+
+  const res = data as {
+    clinic_id?: unknown;
+    user_id?: unknown;
+    role?: unknown;
+    clinic_date?: unknown;
+    timezone?: unknown;
+    status?: unknown;
+    status_started_at?: unknown;
+    effective_started_at?: unknown;
+    server_now?: unknown;
+    available_seconds?: unknown;
+    busy_seconds?: unknown;
+    away_seconds?: unknown;
+    attendance_status?: unknown;
+    check_in_at?: unknown;
+  };
+  return {
+    clinicId: String(res.clinic_id ?? input.clinicId),
+    userId: String(res.user_id ?? userId),
+    role: (res.role === "STAFF" ? "STAFF" : "DOCTOR") as "DOCTOR" | "STAFF",
+    clinicDate: String(res.clinic_date ?? ""),
+    timezone: String(res.timezone ?? "Asia/Kolkata"),
+    status: (res.status as PresenceStatus) ?? input.status,
+    hasActiveSession: true,
+    isOnApprovedLeave: false,
+    statusStartedAt: typeof res.status_started_at === "string" ? res.status_started_at : null,
+    effectiveStartedAt:
+      typeof res.effective_started_at === "string" ? res.effective_started_at : null,
+    serverNow:
+      typeof res.server_now === "string" ? res.server_now : new Date().toISOString(),
+    closedAvailableSeconds: Number(res.available_seconds) || 0,
+    closedBusySeconds: Number(res.busy_seconds) || 0,
+    closedAwaySeconds: Number(res.away_seconds) || 0,
+    attendanceStatus: (res.attendance_status as AttendanceDisplayStatus) || "UNRECORDED",
+    checkInAt: typeof res.check_in_at === "string" ? res.check_in_at : null,
+  };
+}
+
+/**
+ * Reads live team presence and daily attendance durations for Clinic Owners.
+ * Strictly owner-authorized and clinic-scoped.
+ */
+export async function readTeamPresenceOverview(
+  db: Client,
+  userId: string,
+  clinicId: string,
+  dateStr?: string,
+  now: Date = new Date()
+): Promise<TeamPresenceOverview> {
+  await assertTeamOwner(db, userId, clinicId);
+
+  const { timezone } = await getClinicMetadata(db, clinicId);
+  const todayStr = getClinicLocalDate(now, timezone);
+  const clinicDate = dateStr || todayStr;
+  const { start: dayStartIso } = getClinicDayUtcRange(clinicDate, timezone);
+  const dayStartMs = Date.parse(dayStartIso);
+
+  const [docRes, staffRes, presenceRes, intervalsRes, attendanceRes, nameMap] = await Promise.all([
+    db
+      .from("doctor_profiles")
+      .select("id, user_id, specialization, status, availability")
+      .eq("clinic_id", clinicId)
+      .in("status", ["ACTIVE", "ON_LEAVE"]),
+    db
+      .from("clinic_members")
+      .select("id, user_id, role, status")
+      .eq("clinic_id", clinicId)
+      .eq("role", "STAFF")
+      .eq("status", "ACTIVE"),
+    db
+      .from("clinic_member_presence")
+      .select("user_id, role, status, status_started_at, clinic_date")
+      .eq("clinic_id", clinicId),
+    db
+      .from("clinic_presence_intervals")
+      .select("user_id, status, duration_seconds")
+      .eq("clinic_id", clinicId)
+      .eq("clinic_date", clinicDate),
+    db
+      .from("clinic_attendance")
+      .select("user_id, status, check_in_at")
+      .eq("clinic_id", clinicId)
+      .eq("date", clinicDate),
+    resolveClinicMemberNameMap(db, clinicId),
+  ]);
+
+  if (docRes.error) throw new Error("Could not load clinic doctors.");
+  if (staffRes.error) throw new Error("Could not load clinic staff.");
+  if (presenceRes.error) throw new Error("Could not load team presence.");
+  if (intervalsRes.error) throw new Error("Could not load presence duration intervals.");
+  if (attendanceRes.error) throw new Error("Could not load attendance records.");
+
+  const presenceMap = new Map<
+    string,
+    { status: PresenceStatus; status_started_at: string; clinic_date: string }
+  >();
+  for (const p of presenceRes.data ?? []) {
+    if (p.status === "AVAILABLE" || p.status === "BUSY" || p.status === "AWAY") {
+      presenceMap.set(p.user_id, {
+        status: p.status,
+        status_started_at: p.status_started_at,
+        clinic_date: p.clinic_date,
+      });
+    }
+  }
+
+  const intervalBuckets = new Map<string, Array<{ status: string; duration_seconds: number }>>();
+  for (const row of intervalsRes.data ?? []) {
+    const list = intervalBuckets.get(row.user_id) ?? [];
+    list.push({ status: row.status, duration_seconds: row.duration_seconds });
+    intervalBuckets.set(row.user_id, list);
+  }
+
+  const attendanceMap = new Map<string, { status: AttendanceDisplayStatus; check_in_at: string | null }>();
+  for (const a of attendanceRes.data ?? []) {
+    attendanceMap.set(a.user_id, {
+      status: (a.status as AttendanceDisplayStatus) || "UNRECORDED",
+      check_in_at: a.check_in_at ?? null,
+    });
+  }
+
+  const buildMemberItem = (params: {
+    id: string;
+    userId: string;
+    role: "DOCTOR" | "STAFF";
+    displayName: string;
+    specialization?: string | null;
+    isOnApprovedLeave?: boolean;
+  }): TeamPresenceMemberItem => {
+    const closed = sumIntervalSeconds(intervalBuckets.get(params.userId) ?? []);
+    const att = attendanceMap.get(params.userId);
+    const p = presenceMap.get(params.userId);
+    const isOnApprovedLeave = Boolean(params.isOnApprovedLeave);
+
+    let closedAvailable = closed.available;
+    let closedBusy = closed.busy;
+    let closedAway = closed.away;
+
+    // When inspecting a past clinic day before the member transitions on a new day,
+    // include the unclosed tail capped strictly at that day's clinic-local midnight boundary.
+    if (clinicDate < todayStr && p && p.clinic_date === clinicDate) {
+      const startMs = Date.parse(p.status_started_at);
+      const nextMidnightMs = clinicLocalToUtc(
+        shiftDateStr(clinicDate, 1),
+        "00:00",
+        timezone
+      ).getTime();
+      if (!Number.isNaN(startMs) && !Number.isNaN(nextMidnightMs) && nextMidnightMs > startMs) {
+        const tailSecs = Math.max(0, Math.round((nextMidnightMs - startMs) / 1000));
+        if (p.status === "AVAILABLE") closedAvailable += tailSecs;
+        else if (p.status === "BUSY") closedBusy += tailSecs;
+        else if (p.status === "AWAY") closedAway += tailSecs;
+      }
+    }
+
+    let status: PresenceStatus = "AWAY";
+    let hasActiveSession = false;
+    let statusStartedAt: string | null = null;
+    let effectiveStartedAt: string | null = null;
+
+    // Every new clinic day defaults to AWAY starting at clinic-local midnight
+    if (!isOnApprovedLeave && clinicDate === todayStr) {
+      if (p && p.clinic_date === clinicDate) {
+        status = p.status;
+        hasActiveSession = true;
+        statusStartedAt = p.status_started_at;
+        const startMs = Date.parse(p.status_started_at);
+        effectiveStartedAt = !Number.isNaN(startMs)
+          ? new Date(Math.max(startMs, dayStartMs)).toISOString()
+          : p.status_started_at;
+      } else {
+        status = "AWAY";
+        hasActiveSession = true;
+        statusStartedAt = dayStartIso;
+        effectiveStartedAt = dayStartIso;
+      }
+    } else if (isOnApprovedLeave) {
+      status = "BUSY";
+    }
+
+    return {
+      id: params.id,
+      userId: params.userId,
+      role: params.role,
+      displayName: params.displayName,
+      specialization: params.specialization ?? null,
+      status,
+      hasActiveSession,
+      isOnApprovedLeave,
+      statusStartedAt,
+      effectiveStartedAt,
+      closedAvailableSeconds: closedAvailable,
+      closedBusySeconds: closedBusy,
+      closedAwaySeconds: closedAway,
+      attendanceStatus: att?.status ?? "UNRECORDED",
+      checkInAt: att?.check_in_at ?? null,
+    };
+  };
+
+  const doctorMembers: TeamPresenceMemberItem[] = (docRes.data ?? []).map((doc) => {
+    const availConfig = (doc.availability && typeof doc.availability === "object"
+      ? (doc.availability as Record<string, unknown>)
+      : {}) as DoctorAvailabilityConfig;
+    const isOnApprovedLeave = (availConfig.leaves ?? []).some(
+      (l) => l.date === clinicDate && l.status === "APPROVED"
+    );
+    return buildMemberItem({
+      id: doc.id,
+      userId: doc.user_id,
+      role: "DOCTOR",
+      displayName: nameMap.get(doc.user_id) || "Doctor",
+      specialization: doc.specialization,
+      isOnApprovedLeave,
+    });
+  });
+
+  const staffMembers: TeamPresenceMemberItem[] = (staffRes.data ?? []).map((staff) =>
+    buildMemberItem({
+      id: staff.id,
+      userId: staff.user_id,
+      role: "STAFF",
+      displayName: nameMap.get(staff.user_id) || "Staff member",
+    })
+  );
+
+  return {
+    clinicId,
+    clinicDate,
+    timezone,
+    serverNow: now.toISOString(),
+    members: [...doctorMembers, ...staffMembers],
   };
 }

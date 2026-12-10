@@ -5,6 +5,117 @@ export type AttendanceRow = Database["public"]["Tables"]["clinic_attendance"]["R
 export type AttendanceStatus = "PRESENT" | "ABSENT";
 export type AttendanceDisplayStatus = AttendanceStatus | "UNRECORDED";
 
+export const PRESENCE_STATUSES = ["AVAILABLE", "BUSY", "AWAY"] as const;
+export type PresenceStatus = (typeof PRESENCE_STATUSES)[number];
+
+export const ALLOWED_PRESENCE_TRANSITIONS: Record<PresenceStatus, readonly PresenceStatus[]> = {
+  AWAY: ["AVAILABLE"],
+  AVAILABLE: ["BUSY", "AWAY"],
+  BUSY: ["AVAILABLE", "AWAY"],
+};
+
+export function isValidPresenceTransition(from: PresenceStatus, to: PresenceStatus): boolean {
+  if (from === to) return false;
+  return ALLOWED_PRESENCE_TRANSITIONS[from].includes(to);
+}
+
+/** Formats non-negative whole seconds as HH:MM:SS. */
+export function formatDurationHMS(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(Number.isFinite(totalSeconds) ? totalSeconds : 0));
+  const hours = Math.floor(safe / 3600);
+  const minutes = Math.floor((safe % 3600) / 60);
+  const seconds = safe % 60;
+  return [
+    String(hours).padStart(2, "0"),
+    String(minutes).padStart(2, "0"),
+    String(seconds).padStart(2, "0"),
+  ].join(":");
+}
+
+export interface ComputedPresenceDurations {
+  currentStatusSeconds: number;
+  availableSeconds: number;
+  busySeconds: number;
+  awaySeconds: number;
+}
+
+/**
+ * Computes live cumulative durations (in whole seconds) for Available, Busy, and Away
+ * from persisted closed-interval totals + the currently open interval start timestamp.
+ */
+export function computePresenceDurations(params: {
+  closedAvailableSeconds: number;
+  closedBusySeconds: number;
+  closedAwaySeconds: number;
+  status: PresenceStatus;
+  hasActiveSession: boolean;
+  effectiveStartedAt: string | null;
+  nowMs: number;
+}): ComputedPresenceDurations {
+  let currentStatusSeconds = 0;
+  if (params.hasActiveSession && params.effectiveStartedAt) {
+    const startMs = Date.parse(params.effectiveStartedAt);
+    if (!Number.isNaN(startMs)) {
+      currentStatusSeconds = Math.max(0, Math.floor((params.nowMs - startMs) / 1000));
+    }
+  }
+
+  return {
+    currentStatusSeconds,
+    availableSeconds:
+      params.closedAvailableSeconds + (params.status === "AVAILABLE" ? currentStatusSeconds : 0),
+    busySeconds:
+      params.closedBusySeconds + (params.status === "BUSY" ? currentStatusSeconds : 0),
+    awaySeconds:
+      params.closedAwaySeconds + (params.status === "AWAY" ? currentStatusSeconds : 0),
+  };
+}
+
+export interface MemberPresenceSummary {
+  clinicId: string;
+  userId: string;
+  role: "DOCTOR" | "STAFF";
+  clinicDate: string;
+  timezone: string;
+  status: PresenceStatus;
+  hasActiveSession: boolean;
+  isOnApprovedLeave: boolean;
+  statusStartedAt: string | null;
+  effectiveStartedAt: string | null;
+  serverNow: string;
+  closedAvailableSeconds: number;
+  closedBusySeconds: number;
+  closedAwaySeconds: number;
+  attendanceStatus: AttendanceDisplayStatus;
+  checkInAt: string | null;
+}
+
+export interface TeamPresenceMemberItem {
+  id: string;
+  userId: string;
+  role: "DOCTOR" | "STAFF";
+  displayName: string;
+  specialization?: string | null;
+  status: PresenceStatus;
+  hasActiveSession: boolean;
+  isOnApprovedLeave: boolean;
+  statusStartedAt: string | null;
+  effectiveStartedAt: string | null;
+  closedAvailableSeconds: number;
+  closedBusySeconds: number;
+  closedAwaySeconds: number;
+  attendanceStatus: AttendanceDisplayStatus;
+  checkInAt: string | null;
+}
+
+export interface TeamPresenceOverview {
+  clinicId: string;
+  clinicDate: string;
+  timezone: string;
+  serverNow: string;
+  members: TeamPresenceMemberItem[];
+}
+
 export interface AttendanceRecord extends AttendanceRow {
   display_name?: string | null;
 }
@@ -101,5 +212,22 @@ export const attendanceAnalyticsSchema = z.object({
   range: z.enum(ATTENDANCE_RANGES).default("today"),
   startDate: z.string().regex(dateRegex).optional(),
   endDate: z.string().regex(dateRegex).optional(),
+});
+
+export const presenceQuerySchema = z.object({
+  clinicId: z.string().uuid(),
+});
+
+export const transitionPresenceSchema = z.object({
+  clinicId: z.string().uuid(),
+  status: z.enum(PRESENCE_STATUSES),
+  expectedStatus: z.enum(PRESENCE_STATUSES).optional(),
+});
+
+export type TransitionPresenceInput = z.infer<typeof transitionPresenceSchema>;
+
+export const teamPresenceQuerySchema = z.object({
+  clinicId: z.string().uuid(),
+  date: z.string().regex(dateRegex).optional(),
 });
 

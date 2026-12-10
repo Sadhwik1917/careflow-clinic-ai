@@ -10,11 +10,13 @@ import {
   CalendarX,
   AlertCircle,
   FileSpreadsheet,
+  Search,
 } from "lucide-react";
 import { PageTitle } from "@/components/careflow/page-title";
 import { StatisticsCard } from "@/components/careflow/statistics-card";
 import { StatusBadge, EmptyState, LoadingState } from "@/components/careflow/feedback";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import {
   Table,
@@ -36,9 +38,16 @@ import type { AttendanceRange } from "@/lib/attendance";
 interface AttendanceAnalyticsViewProps {
   userId: string;
   clinicId: string;
+  title?: string;
+  description?: string;
 }
 
-export function AttendanceAnalyticsView({ userId, clinicId }: AttendanceAnalyticsViewProps) {
+export function AttendanceAnalyticsView({
+  userId,
+  clinicId,
+  title = "Daily Attendance",
+  description = "Daily presence, absence tracking, and team attendance records for doctors and staff.",
+}: AttendanceAnalyticsViewProps) {
   // Clinic metadata for timezone & operating hours
   const { data: clinicHoursData } = useQuery(clinicHoursQuery(userId, clinicId));
   const timeZone = clinicHoursData?.timezone || "Asia/Kolkata";
@@ -47,6 +56,7 @@ export function AttendanceAnalyticsView({ userId, clinicId }: AttendanceAnalytic
   // Selected date or range filter
   const [selectedRange, setSelectedRange] = React.useState<AttendanceRange>("today");
   const [selectedDate, setSelectedDate] = React.useState<string>(todayStr);
+  const [searchQuery, setSearchQuery] = React.useState<string>("");
 
   // Update selected date if todayStr initializes later
   React.useEffect(() => {
@@ -71,16 +81,34 @@ export function AttendanceAnalyticsView({ userId, clinicId }: AttendanceAnalytic
   const doctorsSummary = dailyData?.doctors ?? { total: 0, present: 0, absent: 0, unrecorded: 0 };
   const staffSummary = dailyData?.staff ?? { total: 0, present: 0, absent: 0, unrecorded: 0 };
 
-  const doctorRows = dailyData?.doctorRows ?? [];
-  const staffRows = dailyData?.staffRows ?? [];
+  const doctorRows = React.useMemo(() => dailyData?.doctorRows ?? [], [dailyData?.doctorRows]);
+  const staffRows = React.useMemo(() => dailyData?.staffRows ?? [], [dailyData?.staffRows]);
   const dailyTrends = analyticsData?.dailyTrends ?? [];
+
+  const filteredDoctorRows = React.useMemo(() => {
+    if (!searchQuery.trim()) return doctorRows;
+    const q = searchQuery.trim().toLowerCase();
+    return doctorRows.filter(
+      (doc) =>
+        doc.display_name.toLowerCase().includes(q) ||
+        (doc.specialization && doc.specialization.toLowerCase().includes(q))
+    );
+  }, [doctorRows, searchQuery]);
+
+  const filteredStaffRows = React.useMemo(() => {
+    if (!searchQuery.trim()) return staffRows;
+    const q = searchQuery.trim().toLowerCase();
+    return staffRows.filter((staff) =>
+      staff.display_name.toLowerCase().includes(q)
+    );
+  }, [staffRows, searchQuery]);
 
   return (
     <div className="space-y-6">
       {/* Page Header */}
       <PageTitle
-        title="Attendance & Analytics"
-        description="Daily presence, absence tracking, and team attendance records for doctors and staff."
+        title={title}
+        description={description}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <MarkDoctorAbsentDialog
@@ -114,19 +142,33 @@ export function AttendanceAnalyticsView({ userId, clinicId }: AttendanceAnalytic
           </Tabs>
         </div>
 
-        <div className="flex items-center gap-2">
-          <span className="text-xs text-muted-foreground">Inspecting date:</span>
-          <DatePicker
-            value={selectedDate}
-            onChange={(d) => {
-              setSelectedDate(d);
-              if (selectedRange !== "custom") {
-                setSelectedRange("custom");
-              }
-            }}
-            timeZone={timeZone}
-            className="w-40"
-          />
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="relative">
+            <Search className="absolute left-2.5 top-2.5 size-3.5 text-muted-foreground" />
+            <Input
+              type="search"
+              placeholder="Search team member…"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="h-9 w-44 pl-8 text-xs sm:w-52"
+              aria-label="Filter attendance roster by member name"
+            />
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-muted-foreground">Inspecting date:</span>
+            <DatePicker
+              value={selectedDate}
+              onChange={(d) => {
+                setSelectedDate(d);
+                if (selectedRange !== "custom") {
+                  setSelectedRange("custom");
+                }
+              }}
+              timeZone={timeZone}
+              className="w-40"
+            />
+          </div>
         </div>
       </div>
 
@@ -205,22 +247,22 @@ export function AttendanceAnalyticsView({ userId, clinicId }: AttendanceAnalytic
                       >
                         <TableCell className="font-mono text-xs">{trend.date}</TableCell>
                         <TableCell>
-                          <span className="inline-flex items-center gap-1.5 text-xs text-success font-medium">
+                          <span className="inline-flex items-center gap-1.5 text-xs text-success-foreground font-medium">
                             <UserCheck className="size-3.5" /> {trend.doctorsPresent}
                           </span>
                         </TableCell>
                         <TableCell>
-                          <span className="inline-flex items-center gap-1.5 text-xs text-destructive font-medium">
+                          <span className="inline-flex items-center gap-1.5 text-xs text-red-700 dark:text-red-300 font-medium">
                             <UserX className="size-3.5" /> {trend.doctorsAbsent}
                           </span>
                         </TableCell>
                         <TableCell>
-                          <span className="inline-flex items-center gap-1.5 text-xs text-success font-medium">
+                          <span className="inline-flex items-center gap-1.5 text-xs text-success-foreground font-medium">
                             <UserCheck className="size-3.5" /> {trend.staffPresent}
                           </span>
                         </TableCell>
                         <TableCell>
-                          <span className="inline-flex items-center gap-1.5 text-xs text-destructive font-medium">
+                          <span className="inline-flex items-center gap-1.5 text-xs text-red-700 dark:text-red-300 font-medium">
                             <UserX className="size-3.5" /> {trend.staffAbsent}
                           </span>
                         </TableCell>
@@ -279,9 +321,13 @@ export function AttendanceAnalyticsView({ userId, clinicId }: AttendanceAnalytic
                 icon={Stethoscope}
                 className="py-6"
               />
+            ) : filteredDoctorRows.length === 0 ? (
+              <div className="p-6 text-center text-xs text-muted-foreground">
+                No doctors matching &quot;{searchQuery}&quot;.
+              </div>
             ) : (
               <div className="divide-y divide-border overflow-hidden rounded-md border text-sm">
-                {doctorRows.map((doc) => {
+                {filteredDoctorRows.map((doc) => {
                   const tone =
                     doc.status === "PRESENT"
                       ? "success"
@@ -366,9 +412,13 @@ export function AttendanceAnalyticsView({ userId, clinicId }: AttendanceAnalytic
                 icon={Users}
                 className="py-6"
               />
+            ) : filteredStaffRows.length === 0 ? (
+              <div className="p-6 text-center text-xs text-muted-foreground">
+                No staff members matching &quot;{searchQuery}&quot;.
+              </div>
             ) : (
               <div className="divide-y divide-border overflow-hidden rounded-md border text-sm">
-                {staffRows.map((staff) => {
+                {filteredStaffRows.map((staff) => {
                   const tone =
                     staff.status === "PRESENT"
                       ? "success"
@@ -431,4 +481,6 @@ export function AttendanceAnalyticsView({ userId, clinicId }: AttendanceAnalytic
     </div>
   );
 }
+
+export { AttendanceAnalyticsView as DailyAttendanceView };
 

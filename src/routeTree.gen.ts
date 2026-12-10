@@ -38,6 +38,7 @@ import { Route as AuthenticatedAdminSubscriptionsRouteImport } from './routes/_a
 import { Route as AuthenticatedAdminUsersRouteImport } from './routes/_authenticated/admin.users'
 import { Route as AuthenticatedClinicAiRouteImport } from './routes/_authenticated/clinic.ai'
 import { Route as AuthenticatedClinicAppointmentsRouteImport } from './routes/_authenticated/clinic.appointments'
+import { Route as AuthenticatedClinicAttendanceRouteImport } from './routes/_authenticated/clinic.attendance'
 import { Route as AuthenticatedClinicBillingRouteImport } from './routes/_authenticated/clinic.billing'
 import { Route as AuthenticatedClinicDashboardRouteImport } from './routes/_authenticated/clinic.dashboard'
 import { Route as AuthenticatedClinicDoctorsRouteImport } from './routes/_authenticated/clinic.doctors'
@@ -79,6 +80,7 @@ import { Route as AuthenticatedClinicDoctorsDoctorIdRouteImport } from './routes
 import { Route as AuthenticatedClinicPatientsIndexRouteImport } from './routes/_authenticated/clinic.patients.index'
 import { Route as AuthenticatedClinicPatientsPatientIdRouteImport } from './routes/_authenticated/clinic.patients.$patientId'
 import { Route as AuthenticatedClinicPatientsNewRouteImport } from './routes/_authenticated/clinic.patients.new'
+import { Route as AuthenticatedStaffBillingNewRouteImport } from './routes/_authenticated/staff.billing.new'
 import { Route as ApiAuthCallbackGoogleGmailRouteImport } from './routes/api/auth/callback/google-gmail'
 
 const IndexRoute = IndexRouteImport.update({
@@ -230,6 +232,12 @@ const AuthenticatedClinicAppointmentsRoute =
   AuthenticatedClinicAppointmentsRouteImport.update({
     id: '/appointments',
     path: '/appointments',
+    getParentRoute: () => AuthenticatedClinicRoute,
+  } as any)
+const AuthenticatedClinicAttendanceRoute =
+  AuthenticatedClinicAttendanceRouteImport.update({
+    id: '/attendance',
+    path: '/attendance',
     getParentRoute: () => AuthenticatedClinicRoute,
   } as any)
 const AuthenticatedClinicBillingRoute =
@@ -477,6 +485,12 @@ const AuthenticatedClinicPatientsNewRoute =
     path: '/new',
     getParentRoute: () => AuthenticatedClinicPatientsRoute,
   } as any)
+const AuthenticatedStaffBillingNewRoute =
+  AuthenticatedStaffBillingNewRouteImport.update({
+    id: '/new',
+    path: '/new',
+    getParentRoute: () => AuthenticatedStaffBillingRoute,
+  } as any)
 const ApiAuthCallbackGoogleGmailRoute =
   ApiAuthCallbackGoogleGmailRouteImport.update({
     id: '/api/auth/callback/google-gmail',
@@ -513,6 +527,7 @@ export interface FileRoutesByFullPath {
   '/admin/users': typeof AuthenticatedAdminUsersRoute
   '/clinic/ai': typeof AuthenticatedClinicAiRoute
   '/clinic/appointments': typeof AuthenticatedClinicAppointmentsRouteWithChildren
+  '/clinic/attendance': typeof AuthenticatedClinicAttendanceRoute
   '/clinic/billing': typeof AuthenticatedClinicBillingRouteWithChildren
   '/clinic/dashboard': typeof AuthenticatedClinicDashboardRoute
   '/clinic/doctors': typeof AuthenticatedClinicDoctorsRouteWithChildren
@@ -536,7 +551,7 @@ export interface FileRoutesByFullPath {
   '/patient/prescriptions': typeof AuthenticatedPatientPrescriptionsRoute
   '/patient/profile': typeof AuthenticatedPatientProfileRoute
   '/staff/appointments': typeof AuthenticatedStaffAppointmentsRoute
-  '/staff/billing': typeof AuthenticatedStaffBillingRoute
+  '/staff/billing': typeof AuthenticatedStaffBillingRouteWithChildren
   '/staff/dashboard': typeof AuthenticatedStaffDashboardRoute
   '/staff/patients': typeof AuthenticatedStaffPatientsRoute
   '/staff/profile': typeof AuthenticatedStaffProfileRoute
@@ -549,6 +564,7 @@ export interface FileRoutesByFullPath {
   '/clinic/doctors/$doctorId': typeof AuthenticatedClinicDoctorsDoctorIdRoute
   '/clinic/patients/$patientId': typeof AuthenticatedClinicPatientsPatientIdRoute
   '/clinic/patients/new': typeof AuthenticatedClinicPatientsNewRoute
+  '/staff/billing/new': typeof AuthenticatedStaffBillingNewRoute
   '/api/auth/callback/google-gmail': typeof ApiAuthCallbackGoogleGmailRoute
   '/admin/clinics/': typeof AuthenticatedAdminClinicsIndexRoute
   '/admin/verifications/': typeof AuthenticatedAdminVerificationsIndexRoute
@@ -584,6 +600,7 @@ export interface FileRoutesByTo {
   '/admin/subscriptions': typeof AuthenticatedAdminSubscriptionsRoute
   '/admin/users': typeof AuthenticatedAdminUsersRoute
   '/clinic/ai': typeof AuthenticatedClinicAiRoute
+  '/clinic/attendance': typeof AuthenticatedClinicAttendanceRoute
   '/clinic/dashboard': typeof AuthenticatedClinicDashboardRoute
   '/clinic/doctors': typeof AuthenticatedClinicDoctorsRouteWithChildren
   '/clinic/plans': typeof AuthenticatedClinicPlansRoute
@@ -605,7 +622,7 @@ export interface FileRoutesByTo {
   '/patient/prescriptions': typeof AuthenticatedPatientPrescriptionsRoute
   '/patient/profile': typeof AuthenticatedPatientProfileRoute
   '/staff/appointments': typeof AuthenticatedStaffAppointmentsRoute
-  '/staff/billing': typeof AuthenticatedStaffBillingRoute
+  '/staff/billing': typeof AuthenticatedStaffBillingRouteWithChildren
   '/staff/dashboard': typeof AuthenticatedStaffDashboardRoute
   '/staff/patients': typeof AuthenticatedStaffPatientsRoute
   '/staff/profile': typeof AuthenticatedStaffProfileRoute
@@ -618,6 +635,7 @@ export interface FileRoutesByTo {
   '/clinic/doctors/$doctorId': typeof AuthenticatedClinicDoctorsDoctorIdRoute
   '/clinic/patients/$patientId': typeof AuthenticatedClinicPatientsPatientIdRoute
   '/clinic/patients/new': typeof AuthenticatedClinicPatientsNewRoute
+  '/staff/billing/new': typeof AuthenticatedStaffBillingNewRoute
   '/api/auth/callback/google-gmail': typeof ApiAuthCallbackGoogleGmailRoute
   '/admin/clinics': typeof AuthenticatedAdminClinicsIndexRoute
   '/admin/verifications': typeof AuthenticatedAdminVerificationsIndexRoute
@@ -656,6 +674,7 @@ export interface FileRoutesById {
   '/_authenticated/admin/users': typeof AuthenticatedAdminUsersRoute
   '/_authenticated/clinic/ai': typeof AuthenticatedClinicAiRoute
   '/_authenticated/clinic/appointments': typeof AuthenticatedClinicAppointmentsRouteWithChildren
+  '/_authenticated/clinic/attendance': typeof AuthenticatedClinicAttendanceRoute
   '/_authenticated/clinic/billing': typeof AuthenticatedClinicBillingRouteWithChildren
   '/_authenticated/clinic/dashboard': typeof AuthenticatedClinicDashboardRoute
   '/_authenticated/clinic/doctors': typeof AuthenticatedClinicDoctorsRouteWithChildren
@@ -679,7 +698,7 @@ export interface FileRoutesById {
   '/_authenticated/patient/prescriptions': typeof AuthenticatedPatientPrescriptionsRoute
   '/_authenticated/patient/profile': typeof AuthenticatedPatientProfileRoute
   '/_authenticated/staff/appointments': typeof AuthenticatedStaffAppointmentsRoute
-  '/_authenticated/staff/billing': typeof AuthenticatedStaffBillingRoute
+  '/_authenticated/staff/billing': typeof AuthenticatedStaffBillingRouteWithChildren
   '/_authenticated/staff/dashboard': typeof AuthenticatedStaffDashboardRoute
   '/_authenticated/staff/patients': typeof AuthenticatedStaffPatientsRoute
   '/_authenticated/staff/profile': typeof AuthenticatedStaffProfileRoute
@@ -692,6 +711,7 @@ export interface FileRoutesById {
   '/_authenticated/clinic/doctors/$doctorId': typeof AuthenticatedClinicDoctorsDoctorIdRoute
   '/_authenticated/clinic/patients/$patientId': typeof AuthenticatedClinicPatientsPatientIdRoute
   '/_authenticated/clinic/patients/new': typeof AuthenticatedClinicPatientsNewRoute
+  '/_authenticated/staff/billing/new': typeof AuthenticatedStaffBillingNewRoute
   '/api/auth/callback/google-gmail': typeof ApiAuthCallbackGoogleGmailRoute
   '/_authenticated/admin/clinics/': typeof AuthenticatedAdminClinicsIndexRoute
   '/_authenticated/admin/verifications/': typeof AuthenticatedAdminVerificationsIndexRoute
@@ -730,6 +750,7 @@ export interface FileRouteTypes {
     | '/admin/users'
     | '/clinic/ai'
     | '/clinic/appointments'
+    | '/clinic/attendance'
     | '/clinic/billing'
     | '/clinic/dashboard'
     | '/clinic/doctors'
@@ -766,6 +787,7 @@ export interface FileRouteTypes {
     | '/clinic/doctors/$doctorId'
     | '/clinic/patients/$patientId'
     | '/clinic/patients/new'
+    | '/staff/billing/new'
     | '/api/auth/callback/google-gmail'
     | '/admin/clinics/'
     | '/admin/verifications/'
@@ -801,6 +823,7 @@ export interface FileRouteTypes {
     | '/admin/subscriptions'
     | '/admin/users'
     | '/clinic/ai'
+    | '/clinic/attendance'
     | '/clinic/dashboard'
     | '/clinic/doctors'
     | '/clinic/plans'
@@ -835,6 +858,7 @@ export interface FileRouteTypes {
     | '/clinic/doctors/$doctorId'
     | '/clinic/patients/$patientId'
     | '/clinic/patients/new'
+    | '/staff/billing/new'
     | '/api/auth/callback/google-gmail'
     | '/admin/clinics'
     | '/admin/verifications'
@@ -872,6 +896,7 @@ export interface FileRouteTypes {
     | '/_authenticated/admin/users'
     | '/_authenticated/clinic/ai'
     | '/_authenticated/clinic/appointments'
+    | '/_authenticated/clinic/attendance'
     | '/_authenticated/clinic/billing'
     | '/_authenticated/clinic/dashboard'
     | '/_authenticated/clinic/doctors'
@@ -908,6 +933,7 @@ export interface FileRouteTypes {
     | '/_authenticated/clinic/doctors/$doctorId'
     | '/_authenticated/clinic/patients/$patientId'
     | '/_authenticated/clinic/patients/new'
+    | '/_authenticated/staff/billing/new'
     | '/api/auth/callback/google-gmail'
     | '/_authenticated/admin/clinics/'
     | '/_authenticated/admin/verifications/'
@@ -1138,6 +1164,13 @@ declare module '@tanstack/react-router' {
       path: '/appointments'
       fullPath: '/clinic/appointments'
       preLoaderRoute: typeof AuthenticatedClinicAppointmentsRouteImport
+      parentRoute: typeof AuthenticatedClinicRoute
+    }
+    '/_authenticated/clinic/attendance': {
+      id: '/_authenticated/clinic/attendance'
+      path: '/attendance'
+      fullPath: '/clinic/attendance'
+      preLoaderRoute: typeof AuthenticatedClinicAttendanceRouteImport
       parentRoute: typeof AuthenticatedClinicRoute
     }
     '/_authenticated/clinic/billing': {
@@ -1427,6 +1460,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedClinicPatientsNewRouteImport
       parentRoute: typeof AuthenticatedClinicPatientsRoute
     }
+    '/_authenticated/staff/billing/new': {
+      id: '/_authenticated/staff/billing/new'
+      path: '/new'
+      fullPath: '/staff/billing/new'
+      preLoaderRoute: typeof AuthenticatedStaffBillingNewRouteImport
+      parentRoute: typeof AuthenticatedStaffBillingRoute
+    }
     '/api/auth/callback/google-gmail': {
       id: '/api/auth/callback/google-gmail'
       path: '/api/auth/callback/google-gmail'
@@ -1539,6 +1579,7 @@ const AuthenticatedClinicPatientsRouteWithChildren =
 interface AuthenticatedClinicRouteChildren {
   AuthenticatedClinicAiRoute: typeof AuthenticatedClinicAiRoute
   AuthenticatedClinicAppointmentsRoute: typeof AuthenticatedClinicAppointmentsRouteWithChildren
+  AuthenticatedClinicAttendanceRoute: typeof AuthenticatedClinicAttendanceRoute
   AuthenticatedClinicBillingRoute: typeof AuthenticatedClinicBillingRouteWithChildren
   AuthenticatedClinicDashboardRoute: typeof AuthenticatedClinicDashboardRoute
   AuthenticatedClinicDoctorsRoute: typeof AuthenticatedClinicDoctorsRouteWithChildren
@@ -1555,6 +1596,7 @@ const AuthenticatedClinicRouteChildren: AuthenticatedClinicRouteChildren = {
   AuthenticatedClinicAiRoute: AuthenticatedClinicAiRoute,
   AuthenticatedClinicAppointmentsRoute:
     AuthenticatedClinicAppointmentsRouteWithChildren,
+  AuthenticatedClinicAttendanceRoute: AuthenticatedClinicAttendanceRoute,
   AuthenticatedClinicBillingRoute: AuthenticatedClinicBillingRouteWithChildren,
   AuthenticatedClinicDashboardRoute: AuthenticatedClinicDashboardRoute,
   AuthenticatedClinicDoctorsRoute: AuthenticatedClinicDoctorsRouteWithChildren,
@@ -1614,9 +1656,23 @@ const AuthenticatedPatientRouteChildren: AuthenticatedPatientRouteChildren = {
 const AuthenticatedPatientRouteWithChildren =
   AuthenticatedPatientRoute._addFileChildren(AuthenticatedPatientRouteChildren)
 
+interface AuthenticatedStaffBillingRouteChildren {
+  AuthenticatedStaffBillingNewRoute: typeof AuthenticatedStaffBillingNewRoute
+}
+
+const AuthenticatedStaffBillingRouteChildren: AuthenticatedStaffBillingRouteChildren =
+  {
+    AuthenticatedStaffBillingNewRoute: AuthenticatedStaffBillingNewRoute,
+  }
+
+const AuthenticatedStaffBillingRouteWithChildren =
+  AuthenticatedStaffBillingRoute._addFileChildren(
+    AuthenticatedStaffBillingRouteChildren,
+  )
+
 interface AuthenticatedStaffRouteChildren {
   AuthenticatedStaffAppointmentsRoute: typeof AuthenticatedStaffAppointmentsRoute
-  AuthenticatedStaffBillingRoute: typeof AuthenticatedStaffBillingRoute
+  AuthenticatedStaffBillingRoute: typeof AuthenticatedStaffBillingRouteWithChildren
   AuthenticatedStaffDashboardRoute: typeof AuthenticatedStaffDashboardRoute
   AuthenticatedStaffPatientsRoute: typeof AuthenticatedStaffPatientsRoute
   AuthenticatedStaffProfileRoute: typeof AuthenticatedStaffProfileRoute
@@ -1625,7 +1681,7 @@ interface AuthenticatedStaffRouteChildren {
 
 const AuthenticatedStaffRouteChildren: AuthenticatedStaffRouteChildren = {
   AuthenticatedStaffAppointmentsRoute: AuthenticatedStaffAppointmentsRoute,
-  AuthenticatedStaffBillingRoute: AuthenticatedStaffBillingRoute,
+  AuthenticatedStaffBillingRoute: AuthenticatedStaffBillingRouteWithChildren,
   AuthenticatedStaffDashboardRoute: AuthenticatedStaffDashboardRoute,
   AuthenticatedStaffPatientsRoute: AuthenticatedStaffPatientsRoute,
   AuthenticatedStaffProfileRoute: AuthenticatedStaffProfileRoute,
