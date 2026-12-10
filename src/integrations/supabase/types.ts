@@ -342,6 +342,7 @@ export type Database = {
       }
       clinic_attendance: {
         Row: {
+          check_in_at: string | null
           clinic_id: string
           created_at: string
           date: string
@@ -354,6 +355,7 @@ export type Database = {
           user_id: string
         }
         Insert: {
+          check_in_at?: string | null
           clinic_id: string
           created_at?: string
           date: string
@@ -366,6 +368,7 @@ export type Database = {
           user_id: string
         }
         Update: {
+          check_in_at?: string | null
           clinic_id?: string
           created_at?: string
           date?: string
@@ -394,6 +397,108 @@ export type Database = {
           },
           {
             foreignKeyName: "clinic_attendance_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      clinic_member_presence: {
+        Row: {
+          clinic_date: string
+          clinic_id: string
+          id: string
+          role: Database["public"]["Enums"]["member_role"]
+          status: string
+          status_started_at: string
+          updated_at: string
+          user_id: string
+        }
+        Insert: {
+          clinic_date: string
+          clinic_id: string
+          id?: string
+          role: Database["public"]["Enums"]["member_role"]
+          status?: string
+          status_started_at?: string
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          clinic_date?: string
+          clinic_id?: string
+          id?: string
+          role?: Database["public"]["Enums"]["member_role"]
+          status?: string
+          status_started_at?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "clinic_member_presence_clinic_id_fkey"
+            columns: ["clinic_id"]
+            isOneToOne: false
+            referencedRelation: "clinics"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "clinic_member_presence_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      clinic_presence_intervals: {
+        Row: {
+          clinic_date: string
+          clinic_id: string
+          created_at: string
+          duration_seconds: number
+          ended_at: string
+          id: string
+          role: Database["public"]["Enums"]["member_role"]
+          started_at: string
+          status: string
+          user_id: string
+        }
+        Insert: {
+          clinic_date: string
+          clinic_id: string
+          created_at?: string
+          duration_seconds: number
+          ended_at: string
+          id?: string
+          role: Database["public"]["Enums"]["member_role"]
+          started_at: string
+          status: string
+          user_id: string
+        }
+        Update: {
+          clinic_date?: string
+          clinic_id?: string
+          created_at?: string
+          duration_seconds?: number
+          ended_at?: string
+          id?: string
+          role?: Database["public"]["Enums"]["member_role"]
+          started_at?: string
+          status?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "clinic_presence_intervals_clinic_id_fkey"
+            columns: ["clinic_id"]
+            isOneToOne: false
+            referencedRelation: "clinics"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "clinic_presence_intervals_user_id_fkey"
             columns: ["user_id"]
             isOneToOne: false
             referencedRelation: "profiles"
@@ -1103,6 +1208,7 @@ export type Database = {
           description: string
           id: string
           invoice_id: string
+          is_free: boolean
           quantity: number
           total: number
           unit_price: number
@@ -1112,6 +1218,7 @@ export type Database = {
           description: string
           id?: string
           invoice_id: string
+          is_free?: boolean
           quantity?: number
           total?: number
           unit_price?: number
@@ -1121,6 +1228,7 @@ export type Database = {
           description?: string
           id?: string
           invoice_id?: string
+          is_free?: boolean
           quantity?: number
           total?: number
           unit_price?: number
@@ -1143,11 +1251,14 @@ export type Database = {
           clinic_id: string
           created_at: string
           created_by: string | null
+          customer_name?: string | null
+          customer_phone?: string | null
+          customer_type?: string
           discount: number
           id: string
           invoice_number: string
           issued_at: string | null
-          patient_id: string
+          patient_id: string | null
           status: Database["public"]["Enums"]["invoice_status"]
           subtotal: number
           tax: number
@@ -1161,11 +1272,14 @@ export type Database = {
           clinic_id: string
           created_at?: string
           created_by?: string | null
+          customer_name?: string | null
+          customer_phone?: string | null
+          customer_type?: string
           discount?: number
           id?: string
           invoice_number: string
           issued_at?: string | null
-          patient_id: string
+          patient_id?: string | null
           status?: Database["public"]["Enums"]["invoice_status"]
           subtotal?: number
           tax?: number
@@ -1179,11 +1293,14 @@ export type Database = {
           clinic_id?: string
           created_at?: string
           created_by?: string | null
+          customer_name?: string | null
+          customer_phone?: string | null
+          customer_type?: string
           discount?: number
           id?: string
           invoice_number?: string
           issued_at?: string | null
-          patient_id?: string
+          patient_id?: string | null
           status?: Database["public"]["Enums"]["invoice_status"]
           subtotal?: number
           tax?: number
@@ -1358,7 +1475,7 @@ export type Database = {
           id: string
           invoice_id: string | null
           paid_at: string | null
-          patient_id: string
+          patient_id: string | null
           payment_method: Database["public"]["Enums"]["payment_method"]
           recorded_by: string | null
           status: Database["public"]["Enums"]["payment_status"]
@@ -1371,7 +1488,7 @@ export type Database = {
           id?: string
           invoice_id?: string | null
           paid_at?: string | null
-          patient_id: string
+          patient_id?: string | null
           payment_method: Database["public"]["Enums"]["payment_method"]
           recorded_by?: string | null
           status?: Database["public"]["Enums"]["payment_status"]
@@ -1384,7 +1501,7 @@ export type Database = {
           id?: string
           invoice_id?: string | null
           paid_at?: string | null
-          patient_id?: string
+          patient_id?: string | null
           payment_method?: Database["public"]["Enums"]["payment_method"]
           recorded_by?: string | null
           status?: Database["public"]["Enums"]["payment_status"]
@@ -2088,6 +2205,15 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      accept_clinic_invitation: {
+        Args: {
+          p_display_name?: string | null
+          p_doctor_profile?: Json | null
+          p_invitation: string
+          p_staff_profile?: Json | null
+        }
+        Returns: Json
+      }
       admin_clinic_action: {
         Args: { p_action: string; p_clinic: string; p_reason: string }
         Returns: undefined
@@ -2116,6 +2242,22 @@ export type Database = {
         }
         Returns: string
       }
+      call_next_queue_patient: {
+        Args: {
+          p_clinic_id: string
+          p_doctor_profile_id: string
+          p_queue_date?: string
+        }
+        Returns: Json
+      }
+      cancel_appointment_atomic: {
+        Args: {
+          p_appointment_id: string
+          p_clinic_id: string
+          p_reason?: string | null
+        }
+        Returns: Json
+      }
       cancel_clinic_invitation: {
         Args: { p_invitation: string }
         Returns: undefined
@@ -2133,6 +2275,20 @@ export type Database = {
           display_name: string
           user_id: string
         }[]
+      }
+      complete_doctor_consultation: {
+        Args: {
+          p_appointment_id: string
+          p_assessment?: string | null
+          p_chief_complaint?: string | null
+          p_clinical_notes?: string | null
+          p_clinic_id: string
+          p_follow_up_date?: string | null
+          p_follow_up_notes?: string | null
+          p_medications?: Json
+          p_prescription_instructions?: string | null
+        }
+        Returns: Json
       }
       confirm_trial_mandate: {
         Args: { p_mandate_ref: string; p_provider_id: string }
@@ -2194,6 +2350,18 @@ export type Database = {
           plan_id: string
         }[]
       }
+      preview_clinic_invitation: {
+        Args: { p_invitation: string }
+        Returns: {
+          clinic_name: string | null
+          email: string | null
+          expires_at: string | null
+          invitation_id: string
+          masked_email: string | null
+          role: Database["public"]["Enums"]["member_role"] | null
+          status: string
+        }[]
+      }
       rag_delete_document: {
         Args: { p_clinic: string; p_domain: string; p_source_key: string }
         Returns: boolean
@@ -2242,6 +2410,16 @@ export type Database = {
         }
         Returns: string
       }
+      record_invoice_payment: {
+        Args: {
+          p_amount: number
+          p_clinic_id: string
+          p_invoice_id: string
+          p_payment_method: Database["public"]["Enums"]["payment_method"]
+          p_reference?: string | null
+        }
+        Returns: Json
+      }
       register_clinic_document: {
         Args: {
           p_clinic: string
@@ -2254,6 +2432,18 @@ export type Database = {
       remove_clinic_document: { Args: { p_document: string }; Returns: string }
       reserve_ai_credit: {
         Args: { p_clinic: string; p_feature: string; p_request: string }
+        Returns: Json
+      }
+      reschedule_appointment_atomic: {
+        Args: {
+          p_appointment_id: string
+          p_clinic_id: string
+          p_new_end: string
+          p_new_start: string
+          p_reason?: string | null
+          p_resulting_status?: Database["public"]["Enums"]["appointment_status"]
+          p_updated_notes?: string | null
+        }
         Returns: Json
       }
       review_clinic_document: {
@@ -2305,6 +2495,22 @@ export type Database = {
           p_requirement: string
         }
         Returns: string
+      }
+      transition_member_presence: {
+        Args: {
+          p_clinic_id: string
+          p_expected_status?: string | null
+          p_new_status: string
+        }
+        Returns: Json
+      }
+      transition_queue_entry: {
+        Args: {
+          p_clinic_id: string
+          p_new_status: Database["public"]["Enums"]["queue_status"]
+          p_queue_entry_id: string
+        }
+        Returns: Json
       }
     }
     Enums: {
