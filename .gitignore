@@ -42,3 +42,4 @@ dist-ssr
 *.pfx
 *.p12
 
+*supabase/.temp/
