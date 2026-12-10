@@ -10,6 +10,8 @@ import { publicMeta } from "@/lib/public-meta";
 import fs from "node:fs";
 import path from "node:path";
 
+const normalizeToLf = (content: string) => content.replace(/\r\n|\r/g, "\n");
+
 describe("SEO Foundation & Metadata", () => {
   const originalEnv = { ...process.env };
 
@@ -166,7 +168,7 @@ describe("SEO Foundation & Metadata", () => {
       const filePath = path.resolve(process.cwd(), "public", "robots.txt");
       const diskContent = fs.readFileSync(filePath, "utf-8");
       const generated = generateRobotsTxt("https://careflow-ai-ten.vercel.app");
-      expect(diskContent.trim()).toBe(generated.trim());
+      expect(normalizeToLf(diskContent).trim()).toBe(normalizeToLf(generated).trim());
     });
   });
 
@@ -202,7 +204,7 @@ describe("SEO Foundation & Metadata", () => {
       const filePath = path.resolve(process.cwd(), "public", "sitemap.xml");
       const diskContent = fs.readFileSync(filePath, "utf-8");
       const generated = generateSitemapXml("https://careflow-ai-ten.vercel.app");
-      expect(diskContent.trim()).toBe(generated.trim());
+      expect(normalizeToLf(diskContent).trim()).toBe(normalizeToLf(generated).trim());
     });
   });
 

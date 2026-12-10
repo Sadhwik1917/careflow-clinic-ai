@@ -4,19 +4,8 @@ import { Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { LiquidGauge } from "@/components/careflow/liquid-gauge";
 import { ErrorState, LoadingState, StatusBadge } from "@/components/careflow/feedback";
-import { supabase } from "@/integrations/supabase/client";
-import { parseAiUsage, remaining, usageState } from "@/lib/ai-credits";
-
-export const aiUsageQuery = (clinicId: string) => ({
-  queryKey: ["plan-state", clinicId, "ai-usage"],
-  queryFn: async () => {
-    const { data, error } = await (supabase.rpc as unknown as (f: string, a: object) => Promise<{ data: unknown; error: unknown }>)("clinic_ai_usage", { p_clinic: clinicId });
-    if (error) throw new Error("usage");
-    return parseAiUsage(data);
-  },
-  enabled: !!clinicId,
-  staleTime: 15_000,
-});
+import { remaining, usageState } from "@/lib/ai-credits";
+import { aiUsageQuery } from "@/lib/ai-usage-query";
 
 const fmt = (d: string) => new Date(d).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
 

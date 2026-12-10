@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { aiUsageQuery } from "@/components/careflow/ai-usage-card";
+import { aiUsageQuery } from "@/lib/ai-usage-query";
 import { usageState } from "@/lib/ai-credits";
 
 /** Platform-admin only: shows the internal monthly threshold, which the database withholds from clinic members. */

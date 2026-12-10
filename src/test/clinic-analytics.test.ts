@@ -19,7 +19,7 @@ describe("clinic analytics rules & comparisons", () => {
       doctorId: "doc-123",
     });
     // Fallback for invalid range
-    expect(clinicAnalyticsSearchSchema.parse({ range: "invalid-range" as any })).toEqual({
+    expect(clinicAnalyticsSearchSchema.parse({ range: "invalid-range" })).toEqual({
       range: "30d",
       doctorId: "",
     });
@@ -150,17 +150,38 @@ describe("clinic analytics rules & comparisons", () => {
 });
 
 describe("clinic analytics authorization & server checks", () => {
-  function createMockDb(profile: any, membership: any, operational: boolean) {
+  interface MockProfileRow {
+    platform_role: string;
+    status: string;
+  }
+
+  interface MockMembershipRow {
+    role: string;
+    status: string;
+  }
+
+  interface MockQueryObj {
+    select: ReturnType<typeof vi.fn>;
+    eq: ReturnType<typeof vi.fn>;
+    maybeSingle: ReturnType<typeof vi.fn>;
+  }
+
+  function createMockDb(
+    profile: MockProfileRow | null,
+    membership: MockMembershipRow | null,
+    operational: boolean
+  ) {
     return {
       from: vi.fn((table: string) => {
-        const queryObj: any = {};
-        queryObj.select = vi.fn(() => queryObj);
-        queryObj.eq = vi.fn(() => queryObj);
-        queryObj.maybeSingle = vi.fn().mockImplementation(() => {
-          if (table === "profiles") return Promise.resolve({ data: profile, error: null });
-          if (table === "clinic_members") return Promise.resolve({ data: membership, error: null });
-          return Promise.resolve({ data: null, error: null });
-        });
+        const queryObj: MockQueryObj = {
+          select: vi.fn(() => queryObj),
+          eq: vi.fn(() => queryObj),
+          maybeSingle: vi.fn().mockImplementation(() => {
+            if (table === "profiles") return Promise.resolve({ data: profile, error: null });
+            if (table === "clinic_members") return Promise.resolve({ data: membership, error: null });
+            return Promise.resolve({ data: null, error: null });
+          }),
+        };
         return queryObj;
       }),
       rpc: vi.fn().mockResolvedValue({ data: operational, error: null }),

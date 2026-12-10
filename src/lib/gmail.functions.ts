@@ -25,7 +25,7 @@ export const initiateGmailConnectionFn = createServerFn({ method: "POST" })
     const { assertTeamOwner } = await import("./team.server");
     await assertTeamOwner(context.supabase, context.userId, data.clinicId);
     const { generateGoogleOAuthUrl } = await import("./gmail.server");
-    const nonce = Math.random().toString(36).substring(2);
+    const nonce = crypto.randomUUID();
     const url = generateGoogleOAuthUrl(data.clinicId, nonce, data.returnTo);
     return { url };
   });

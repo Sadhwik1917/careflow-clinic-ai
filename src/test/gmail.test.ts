@@ -3,6 +3,8 @@ import {
   encryptToken,
   decryptToken,
   generateGoogleOAuthUrl,
+  verifyGoogleOAuthState,
+  sanitizeGmailReturnToPath,
   isGoogleOAuthConfigured,
   getCanonicalAppUrl,
   sendPatientActivationEmail,
@@ -24,6 +26,7 @@ describe("Gmail OAuth and Email Infrastructure", () => {
     process.env["GOOGLE_CLIENT_ID"] = "test-client-id.apps.googleusercontent.com";
     process.env["GOOGLE_CLIENT_SECRET"] = "test-client-secret";
     process.env["APP_URL"] = "https://careflow-test.app";
+    process.env["GMAIL_TOKEN_ENCRYPTION_KEY"] = "test-gmail-encryption-key-phase1";
   });
 
   describe("Token Encryption & Decryption", () => {
@@ -43,6 +46,25 @@ describe("Gmail OAuth and Email Infrastructure", () => {
       const { ciphertext, iv } = encryptToken("secret-token");
       const fakeTag = Buffer.from("corrupted-tag!!").toString("base64");
       expect(() => decryptToken(ciphertext, iv, fakeTag)).toThrow();
+    });
+
+    it("fails closed when encryption key is missing instead of falling back to hardcoded secrets or service role keys", () => {
+      const prevTokenKey = process.env["GMAIL_TOKEN_ENCRYPTION_KEY"];
+      const prevCredKey = process.env["GMAIL_CREDENTIALS_ENCRYPTION_KEY"];
+      const prevSvcKey = process.env["SUPABASE_SERVICE_ROLE_KEY"];
+      delete process.env["GMAIL_TOKEN_ENCRYPTION_KEY"];
+      delete process.env["GMAIL_CREDENTIALS_ENCRYPTION_KEY"];
+      process.env["SUPABASE_SERVICE_ROLE_KEY"] = "should-never-be-used-for-gmail-aes";
+
+      try {
+        expect(() => encryptToken("secret-token")).toThrow("GMAIL_TOKEN_ENCRYPTION_KEY");
+        expect(() => decryptToken("abc", "def", "ghi")).toThrow("GMAIL_TOKEN_ENCRYPTION_KEY");
+      } finally {
+        if (prevTokenKey !== undefined) process.env["GMAIL_TOKEN_ENCRYPTION_KEY"] = prevTokenKey;
+        if (prevCredKey !== undefined) process.env["GMAIL_CREDENTIALS_ENCRYPTION_KEY"] = prevCredKey;
+        if (prevSvcKey !== undefined) process.env["SUPABASE_SERVICE_ROLE_KEY"] = prevSvcKey;
+        else delete process.env["SUPABASE_SERVICE_ROLE_KEY"];
+      }
     });
   });
 
@@ -110,6 +132,13 @@ describe("Gmail OAuth and Email Infrastructure", () => {
     it("resolves canonical URL using VERCEL_PROJECT_PRODUCTION_URL and VERCEL_URL", () => {
       delete process.env["APP_URL"];
       delete process.env["VITE_APP_URL"];
+      delete process.env["PUBLIC_SITE_URL"];
+      delete process.env["SITE_URL"];
+      delete process.env["CF_PAGES_URL"];
+
+      process.env["PUBLIC_SITE_URL"] = "https://careflow.cloudflare.example/";
+      expect(getCanonicalAppUrl()).toBe("https://careflow.cloudflare.example");
+      delete process.env["PUBLIC_SITE_URL"];
 
       process.env["VERCEL_PROJECT_PRODUCTION_URL"] = "careflow-ai-ten.vercel.app";
       expect(getCanonicalAppUrl()).toBe("https://careflow-ai-ten.vercel.app");
@@ -121,6 +150,28 @@ describe("Gmail OAuth and Email Infrastructure", () => {
       delete process.env["VERCEL_URL"];
       process.env["NODE_ENV"] = "production";
       expect(getCanonicalAppUrl()).toBe("https://careflow-ai-ten.vercel.app");
+    });
+
+    it("signs and verifies OAuth state while blocking open redirects in returnTo", () => {
+      const url = new URL(
+        generateGoogleOAuthUrl("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11", "nonce-secure", "/clinic/settings?tab=gmail")
+      );
+      const stateRaw = url.searchParams.get("state")!;
+      const verified = verifyGoogleOAuthState(stateRaw);
+      expect(verified.clinicId).toBe("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11");
+      expect(verified.returnTo).toBe("/clinic/settings?tab=gmail");
+
+      // Tampering payload fails signature check
+      const decoded = JSON.parse(Buffer.from(stateRaw, "base64url").toString("utf8"));
+      decoded.clinicId = "b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a22";
+      const forged = Buffer.from(JSON.stringify(decoded)).toString("base64url");
+      expect(() => verifyGoogleOAuthState(forged)).toThrow("signature");
+
+      // Sanitizer rejects open redirects
+      expect(sanitizeGmailReturnToPath("//evil.example/steal")).toBe("/clinic/dashboard");
+      expect(sanitizeGmailReturnToPath("/\\evil.example")).toBe("/clinic/dashboard");
+      expect(sanitizeGmailReturnToPath("https://evil.example")).toBe("/clinic/dashboard");
+      expect(sanitizeGmailReturnToPath("/clinic/settings\r\nX: y")).toBe("/clinic/dashboard");
     });
   });
 
@@ -269,7 +320,7 @@ describe("Gmail OAuth and Email Infrastructure", () => {
         status: "ACTIVE",
       });
 
-      const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url: any) => {
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url: RequestInfo | URL) => {
         const urlStr = String(url);
         if (urlStr.includes("oauth2.googleapis.com/token")) {
           return new Response(JSON.stringify({ access_token: "google-fresh-token-abc" }), { status: 200 });
@@ -306,7 +357,7 @@ describe("Gmail OAuth and Email Infrastructure", () => {
         status: "ACTIVE",
       });
 
-      vi.spyOn(globalThis, "fetch").mockImplementation(async (url: any) => {
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (url: RequestInfo | URL) => {
         const urlStr = String(url);
         if (urlStr.includes("oauth2.googleapis.com/token")) {
           return new Response(JSON.stringify({ access_token: "google-token" }), { status: 200 });
@@ -341,7 +392,7 @@ describe("Gmail OAuth and Email Infrastructure", () => {
         status: "ACTIVE",
       });
 
-      vi.spyOn(globalThis, "fetch").mockImplementation(async (url: any) => {
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (url: RequestInfo | URL) => {
         const urlStr = String(url);
         if (urlStr.includes("oauth2.googleapis.com/token")) {
           return new Response(JSON.stringify({ access_token: "google-token" }), { status: 200 });

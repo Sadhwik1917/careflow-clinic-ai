@@ -12,7 +12,7 @@ import {
   timeLabel, unreadCount, type NotificationRow,
 } from "@/lib/notifications";
 
-export function notificationsQuery(userId: string, live: boolean) {
+function notificationsQuery(userId: string, live: boolean) {
   return {
     queryKey: notificationsKey(userId),
     queryFn: async (): Promise<NotificationRow[]> => {

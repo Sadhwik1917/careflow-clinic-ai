@@ -1,9 +1,11 @@
-import { createContext, useContext } from "react";
+import { useContext } from "react";
 import type { ReactNode } from "react";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { Building2, ShieldCheck, X } from "lucide-react";
 import { CareflowBrand } from "./brand";
+import { NavHiddenPaths, NavTitleOverrides } from "./nav-context";
 import { NotificationBell } from "./notification-bell";
+import { ThemeToggle } from "./theme-toggle";
 import { UserMenu } from "./user-menu";
 import { navigation, roleLabels, type AppRole } from "@/lib/navigation";
 import {
@@ -32,10 +34,6 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 
-/** Presentation-only label overrides keyed by path (e.g. "Upgrade Plan" once a clinic has a plan). */
-export const NavTitleOverrides = createContext<Record<string, string>>({});
-/** Presentation-only: paths hidden from navigation (e.g. AI assistant on a plan without AI). The database still enforces access. */
-export const NavHiddenPaths = createContext<string[]>([]);
 function useNavItems(role: AppRole) {
   const o = useContext(NavTitleOverrides);
   const hidden = useContext(NavHiddenPaths);
@@ -202,8 +200,16 @@ export function ApplicationShell({
                 </SelectContent>
               </Select>
             )}
+            <ThemeToggle />
             <NotificationBell userId={access.userId} role={role} />
-            <UserMenu name={name} email={access.email ?? null} onSignOut={() => void signOut()} />
+            <UserMenu
+              name={name}
+              email={access.email ?? null}
+              onSignOut={() => void signOut()}
+              role={role}
+              clinicId={membership?.clinic_id ?? null}
+              userId={access.userId}
+            />
           </div>
         </header>
         <main

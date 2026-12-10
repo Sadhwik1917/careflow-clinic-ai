@@ -24,7 +24,6 @@ import { StatisticsCard } from "./statistics-card";
 import { LiquidGauge } from "./liquid-gauge";
 import { MotionReveal } from "./motion-primitives";
 import { FutureAnalyticsCard } from "./future-analytics-card";
-import { AttendanceAnalyticsView } from "./attendance-analytics-view";
 import { EmptyState, LoadingState, ErrorState } from "./feedback";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -280,9 +279,6 @@ export function ClinicAnalyticsPage({ userId, clinicId }: ClinicAnalyticsPagePro
           </TabsTrigger>
           <TabsTrigger value="growth" className="text-xs">
             Patient Growth & AI
-          </TabsTrigger>
-          <TabsTrigger value="attendance_log" className="text-xs">
-            Daily Attendance Log
           </TabsTrigger>
         </TabsList>
 
@@ -675,21 +671,6 @@ export function ClinicAnalyticsPage({ userId, clinicId }: ClinicAnalyticsPagePro
               </CardContent>
             </Card>
           </div>
-        </TabsContent>
-
-        {/* Tab 5: Daily Attendance Log (preserves existing workflow) */}
-        <TabsContent value="attendance_log" className="space-y-6">
-          <Card className="rounded-lg shadow-none">
-            <CardHeader>
-              <CardTitle className="text-base">Attendance Management & Daily Log</CardTitle>
-              <CardDescription>
-                Record presence, mark physician absences, and inspect daily check-in rosters
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <AttendanceAnalyticsView userId={userId} clinicId={clinicId} />
-            </CardContent>
-          </Card>
         </TabsContent>
       </Tabs>
     </div>

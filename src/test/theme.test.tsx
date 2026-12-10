@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { parseTheme, resolveTheme } from "@/lib/theme";
-import { initials } from "@/components/careflow/user-menu";
+import { parseTheme, resolveTheme } from "@/lib/theme-utils";
+import { initials } from "@/lib/utils";
 
 describe("theme preference", () => {
   it("parses only known values", () => {

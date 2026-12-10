@@ -19,14 +19,25 @@ import { AdminDocumentUpdates } from "@/components/careflow/admin-document-updat
 
 const one = <T,>(v: T | T[] | null | undefined): T | null => (Array.isArray(v) ? v[0] ?? null : v ?? null);
 
-export const clinicDetailQuery = (clinicId: string) => queryOptions({
+const clinicDetailQuery = (clinicId: string) => queryOptions({
   queryKey: ["admin-verifications", "clinic", clinicId],
   queryFn: async () => {
     const { data, error } = await supabase.from("clinics")
       .select("id, name, display_name, clinic_code, clinic_type, status, phone, email, address, city, state, postal_code, country, latitude, longitude, registration_number, representative_name, representative_phone, created_at, owner:profiles(display_name, phone), verification:clinic_verifications(status, cycle, decided_at, decision_reason), events:verification_events(event_type, reason, created_at), links:subscription_clinics(subscription:clinic_subscriptions(status, clinic_scope, amount, currency, next_billing_date, trial_end_date, plan:plans(name)))")
       .eq("id", clinicId).maybeSingle();
     if (error) throw new Error("We couldn't load this clinic.");
-    return data as any;
+    type VerifRow = { status: "DRAFT" | "PENDING_REVIEW" | "CHANGES_REQUESTED" | "APPROVED" | "REJECTED"; cycle: number; decided_at: string | null; decision_reason: string | null };
+  return data as unknown as {
+    id: string; name: string | null; display_name: string; clinic_code: string;
+    status: "ACTIVE" | "SUSPENDED" | "INACTIVE"; clinic_type: string | null;
+    phone: string | null; email: string | null; address: string | null; city: string | null; state: string | null; postal_code: string | null; country: string | null;
+    latitude: number | null; longitude: number | null;
+    registration_number: string | null; representative_name: string | null; representative_phone: string | null; created_at: string;
+    events?: { id: string; event_type: string; reason: string | null; to_status: "DRAFT" | "PENDING_REVIEW" | "CHANGES_REQUESTED" | "APPROVED" | "REJECTED"; created_at: string; actor: unknown }[];
+    verification?: VerifRow | VerifRow[] | null;
+    owner?: { display_name?: string | null; phone?: string | null } | { display_name?: string | null; phone?: string | null }[] | null;
+    links?: { subscription?: { status: string; currency: string; amount: number; clinic_scope?: string | null; next_billing_date?: string | null; plan?: { name: string } | { name: string }[] | null } | { status: string; currency: string; amount: number; clinic_scope?: string | null; next_billing_date?: string | null; plan?: { name: string } | { name: string }[] | null }[] | null }[] | null;
+  };
   },
 });
 
@@ -52,7 +63,7 @@ function Page() {
 
   const ver = one<{ status: VerificationStatus; cycle: number; decided_at: string | null; decision_reason: string | null }>(c.verification);
   const vs = ver?.status ?? null;
-  const subs = ((c.links ?? []) as any[]).map(l => one<any>(l.subscription)).filter(Boolean);
+  const subs = (c.links ?? []).map(l => one<{ status: string; currency: string; amount: number; clinic_scope?: string | null; next_billing_date?: string | null; plan?: { name: string } | { name: string }[] | null }>(l.subscription)).filter((s): s is NonNullable<typeof s> => Boolean(s));
   const actions = availableActions(vs, c.status);
 
   async function confirm() {
@@ -80,12 +91,12 @@ function Page() {
       {msg && <FormAlert tone={msg.ok ? "success" : "error"}>{msg.text}</FormAlert>}
       {section("Identity", [["Display name", c.display_name], ["Registered name", c.name], ["Clinic code", c.clinic_code], ["Type", clinicTypes.find(t => t.value === c.clinic_type)?.label ?? c.clinic_type], ["Created", new Date(c.created_at).toLocaleDateString()]])}
       {section("Contact and location", [["Phone", c.phone], ["Email", c.email], ["Address", c.address], ["City / State", [c.city, c.state].filter(Boolean).join(", ")], ["Postal code", c.postal_code], ["Country", c.country], ["Coordinates", c.latitude != null && c.longitude != null ? `${c.latitude}, ${c.longitude}` : null]])}
-      {section("Registration and owner", [["Registration no.", c.registration_number], ["Owner", one<any>(c.owner)?.display_name], ["Owner phone", one<any>(c.owner)?.phone], ["Representative", c.representative_name], ["Representative phone", c.representative_phone]])}
+      {section("Registration and owner", [["Registration no.", c.registration_number], ["Owner", one<{ display_name?: string | null; phone?: string | null }>(c.owner)?.display_name], ["Owner phone", one<{ display_name?: string | null; phone?: string | null }>(c.owner)?.phone], ["Representative", c.representative_name], ["Representative phone", c.representative_phone]])}
       {section("Verification", [["Status", vs ? statusLabel[vs] : "Not submitted"], ["Round", ver?.cycle], ["Decided", ver?.decided_at ? new Date(ver.decided_at).toLocaleString() : null], ["Reason", ver?.decision_reason]])}
       <section className="rounded-lg border bg-card p-5">
         <h2 className="text-base font-semibold">Subscription</h2>
         {subs.length === 0 ? <p className="mt-2 text-sm text-muted-foreground">No subscription.</p> :
-          <ul className="mt-3 divide-y text-sm">{subs.map((s, i) => <li key={i} className="flex flex-wrap justify-between gap-2 py-2"><span>{one<any>(s.plan)?.name ?? "Plan"}{s.clinic_scope ? ` · ${s.clinic_scope === "MULTI" ? "Multi-clinic" : "Single clinic"}` : ""}</span><span className="text-muted-foreground">{subscriptionLabel[s.status as keyof typeof subscriptionLabel]} · {s.currency} {Number(s.amount).toLocaleString()}{s.next_billing_date ? ` · next ${new Date(s.next_billing_date).toLocaleDateString()}` : ""}</span></li>)}</ul>}
+          <ul className="mt-3 divide-y text-sm">{subs.map((s, i) => <li key={i} className="flex flex-wrap justify-between gap-2 py-2"><span>{one<{ name: string }>(s.plan)?.name ?? "Plan"}{s.clinic_scope ? ` · ${s.clinic_scope === "MULTI" ? "Multi-clinic" : "Single clinic"}` : ""}</span><span className="text-muted-foreground">{subscriptionLabel[s.status as keyof typeof subscriptionLabel]} · {s.currency} {Number(s.amount).toLocaleString()}{s.next_billing_date ? ` · next ${new Date(s.next_billing_date).toLocaleDateString()}` : ""}</span></li>)}</ul>}
       </section>
       <section className="rounded-lg border bg-card p-5">
         <h2 className="text-base font-semibold">Action on an approved clinic</h2>

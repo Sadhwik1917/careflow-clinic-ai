@@ -33,11 +33,32 @@ export const adminClinicsQuery = queryOptions({
       .select("id, name, display_name, clinic_code, city, state, created_at, status, verification:clinic_verifications(status), events:verification_events(event_type, reason, created_at), links:subscription_clinics(subscription:clinic_subscriptions(status, plan:plans(name)))")
       .order("created_at", { ascending: false });
     if (error) throw new Error("We couldn't load clinics.");
-    return (data ?? []).map((c: any) => ({
+    type SubStatus = "CANCELLED" | "EXPIRED" | "ACTIVE" | "TRIAL_ACTIVE" | "TRIAL_CANCELLED" | "TRIAL_EXPIRED" | "PAST_DUE" | "PENDING_PAYMENT";
+  type AdminSub = { status: SubStatus; plan?: { name: string } | { name: string }[] | null };
+  type VerifStatus = "DRAFT" | "PENDING_REVIEW" | "CHANGES_REQUESTED" | "APPROVED" | "REJECTED";
+  type AdminClinicRow = {
+    id: string;
+    name: string;
+    display_name: string;
+    clinic_code: string;
+    status: "ACTIVE" | "SUSPENDED" | "INACTIVE";
+    city: string | null;
+    state: string | null;
+    created_at: string;
+    events?: AdminClinic["events"];
+    verification?: { status: VerifStatus } | { status: VerifStatus }[] | null;
+    links?: { subscription?: AdminSub | AdminSub[] | null }[] | null;
+  };
+  return (data ?? []).map((c: AdminClinicRow) => ({
       id: c.id, name: c.name, display_name: c.display_name, clinic_code: c.clinic_code, city: c.city, state: c.state, created_at: c.created_at,
       clinic_status: c.status, events: c.events ?? [],
       verification: one<{ status: VerificationStatus }>(c.verification)?.status ?? null,
-      subscription: pickSubscription(((c.links ?? []) as any[]).map(l => one<any>(l.subscription)).filter(Boolean).map((s: any) => ({ status: s.status, plan: one<{ name: string }>(s.plan)?.name ?? null }))),
+      subscription: pickSubscription(
+      (c.links ?? [])
+        .map((l) => one<AdminSub>(l.subscription))
+        .filter((s): s is AdminSub => Boolean(s))
+        .map((s) => ({ status: s.status, plan: one<{ name: string }>(s.plan)?.name ?? null })),
+    ),
     }));
   },
 });
@@ -65,8 +86,22 @@ export const adminStatsQuery = queryOptions({
 export type DashboardActivity = { id: string; action: string; entity_type: string; created_at: string; clinic: { id: string; display_name: string; clinic_code: string } | null };
 
 /** Maps audit rows to dashboard items, attaching the affected clinic only when the row records it. */
-export function toDashboardActivity(rows: any[]): DashboardActivity[] {
-  return rows.map(r => ({ id: r.id, action: r.action, entity_type: r.entity_type, created_at: r.created_at, clinic: one<any>(r.clinic) ?? null }));
+export function toDashboardActivity(
+  rows: {
+    id: string;
+    action: string;
+    entity_type: string;
+    created_at: string;
+    clinic?: DashboardActivity["clinic"] | (DashboardActivity["clinic"] | null)[] | null;
+  }[],
+): DashboardActivity[] {
+  return rows.map(r => ({
+    id: r.id,
+    action: r.action,
+    entity_type: r.entity_type,
+    created_at: r.created_at,
+    clinic: one<NonNullable<DashboardActivity["clinic"]>>(Array.isArray(r.clinic) ? r.clinic.filter((c): c is NonNullable<DashboardActivity["clinic"]> => Boolean(c)) : r.clinic) ?? null,
+  }));
 }
 
 export const adminActivityQuery = queryOptions({

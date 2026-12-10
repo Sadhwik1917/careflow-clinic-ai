@@ -1,7 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle } from "lucide-react";
-import { z } from "zod";
 import { PageTitle } from "./page-title";
 import { MotionReveal } from "./motion-primitives";
 import { FormAlert, FormField, PasswordInput } from "./auth-ui";
@@ -9,15 +8,9 @@ import { ThemeSelector } from "./theme-selector";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { supabase } from "@/integrations/supabase/client";
-import { authErrorMessage } from "@/lib/auth";
+import { authErrorMessage } from "@/lib/auth-errors";
+import { passwordSchema, profileSchema } from "@/lib/admin-settings-schemas";
 import type { UserAccess } from "@/lib/access";
-
-export const profileSchema = z.object({
-  display_name: z.string().trim().min(2, "Enter at least 2 characters.").max(80, "Use 80 characters or fewer."),
-  phone: z.string().trim().max(20, "Use 20 characters or fewer.").refine(v => v === "" || /^\+?[0-9 ()-]{7,20}$/.test(v), "Enter a valid phone number."),
-});
-export const passwordSchema = z.object({ password: z.string().min(8, "Use at least 8 characters.").max(72), confirm: z.string() })
-  .refine(v => v.password === v.confirm, { path: ["confirm"], message: "Passwords do not match." });
 
 type Feedback = { tone: "error" | "success"; text: string } | null;
 

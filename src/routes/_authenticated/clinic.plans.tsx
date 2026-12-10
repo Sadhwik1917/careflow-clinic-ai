@@ -267,7 +267,7 @@ function Page() {
     trialAvailable: selected.trial_enabled && !state?.current && state?.trialUsed === false && !state?.registrationMissing,
     registrationMissing: selected.trial_enabled && !state?.current && state?.trialUsed === false && !!state?.registrationMissing,
     describe: (s) => describePlan(selected, s),
-  } : null, [selected, state?.current, state?.trialUsed, state?.registrationMissing]);
+  } : null, [selected, state]);
   const title = state?.current ? "Upgrade Plan" : "Plans";
   return (
     <>

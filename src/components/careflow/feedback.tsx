@@ -19,8 +19,11 @@ export function ErrorState({ title = "Something went wrong", description = "Plea
 
 export type StatusTone = "success" | "warning" | "info" | "neutral" | "danger";
 const statusStyles: Record<StatusTone, string> = {
-  success: "bg-success text-success-foreground", warning: "bg-warning text-warning-foreground",
-  info: "bg-info text-info-foreground", neutral: "bg-muted text-muted-foreground", danger: "bg-destructive/10 text-destructive",
+  success: "bg-success text-success-foreground",
+  warning: "bg-warning text-warning-foreground",
+  info: "bg-info text-info-foreground",
+  neutral: "bg-muted text-foreground/80 dark:text-muted-foreground",
+  danger: "bg-destructive/15 text-red-700 dark:bg-destructive/20 dark:text-red-300",
 };
 export function StatusBadge({ children, tone = "neutral" }: { children: ReactNode; tone?: StatusTone }) {
   return <Badge variant="outline" className={cn("gap-1.5 whitespace-nowrap border-transparent font-medium shadow-none ring-1 ring-inset ring-current/15", statusStyles[tone])}><span aria-hidden="true" className="size-1.5 rounded-full bg-current" />{children}</Badge>;

@@ -1,5 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { exchangeAndStoreGoogleAuth } from "@/lib/gmail.server";
+import {
+  exchangeAndStoreGoogleAuth,
+  sanitizeGmailReturnToPath,
+  verifyGoogleOAuthState,
+} from "@/lib/gmail.server";
 
 export const Route = createFileRoute("/api/auth/callback/google-gmail")({
   server: {
@@ -12,17 +16,23 @@ export const Route = createFileRoute("/api/auth/callback/google-gmail")({
 
         let returnTarget = "/clinic/dashboard";
         let clinicId: string | undefined;
+        let stateError: string | undefined;
 
         if (stateRaw) {
           try {
             const stateJson = Buffer.from(stateRaw, "base64url").toString("utf8");
-            const state = JSON.parse(stateJson) as { clinicId?: string; nonce?: string; returnTo?: string };
-            clinicId = state.clinicId;
-            if (state.returnTo && typeof state.returnTo === "string" && state.returnTo.startsWith("/")) {
-              returnTarget = state.returnTo;
-            }
+            const unverified = JSON.parse(stateJson) as { returnTo?: unknown };
+            returnTarget = sanitizeGmailReturnToPath(unverified?.returnTo);
           } catch {
-            // Keep default target
+            // Keep default safe returnTarget
+          }
+
+          try {
+            const verified = verifyGoogleOAuthState(stateRaw);
+            clinicId = verified.clinicId;
+            returnTarget = verified.returnTo;
+          } catch (err) {
+            stateError = err instanceof Error ? err.message : "Invalid authorization state.";
           }
         }
 
@@ -42,10 +52,10 @@ export const Route = createFileRoute("/api/auth/callback/google-gmail")({
         }
 
         try {
-          if (!clinicId) {
+          if (stateError || !clinicId) {
             return new Response(null, {
               status: 302,
-              headers: { Location: `${returnTarget}?gmail_error=${encodeURIComponent("Invalid authorization state.")}` },
+              headers: { Location: `${returnTarget}?gmail_error=${encodeURIComponent(stateError || "Invalid authorization state.")}` },
             });
           }
 

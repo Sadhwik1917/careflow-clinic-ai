@@ -56,7 +56,7 @@ export function AiAssistant({ clinicId }: { clinicId: string }) {
       if (!access.allowed) throw new Error("AI_NOT_INCLUDED");
       setStep("plan", { status: "done" });
       if (o.signal.aborted) throw new DOMException("Aborted", "AbortError");
-      let files: AssistantFile[] = [];
+      const files: AssistantFile[] = [];
       if (o.files.length) {
         current = "files"; setStep("files", { status: "running" });
         for (const f of o.files) { files.push(await readFile(f)); setStep("files", { detail: files.map((x) => x.name) }); }

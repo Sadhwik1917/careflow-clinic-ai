@@ -114,4 +114,24 @@ describe("ClinicAnalyticsPage Component", () => {
     expect(await screen.findByText("Patient No-Show Risk & Cancellation Predictor")).toBeInTheDocument();
     expect(screen.getByText(FUTURE_DATA_UNAVAILABLE_MESSAGE)).toBeInTheDocument();
   });
+
+  it("no longer renders the Daily Attendance Log tab while preserving other tabs", async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ClinicAnalyticsPage userId="user-1" clinicId="clinic-1" />
+      </QueryClientProvider>
+    );
+
+    // Verify Daily Attendance Log is completely removed from Analytics
+    expect(screen.queryByText("Daily Attendance Log")).not.toBeInTheDocument();
+    expect(screen.queryByText("Attendance Management & Daily Log")).not.toBeInTheDocument();
+
+    // Verify other analytics tabs are present
+    expect(screen.getByText("Appointments & Flow")).toBeInTheDocument();
+    expect(screen.getByText("Revenue & Billing")).toBeInTheDocument();
+    expect(screen.getByText("Clinical & Team")).toBeInTheDocument();
+    expect(screen.getByText("Patient Growth & AI")).toBeInTheDocument();
+  });
 });

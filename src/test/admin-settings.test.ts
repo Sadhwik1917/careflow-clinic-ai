@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { passwordSchema, profileSchema } from "@/components/careflow/admin-settings-page";
+import { passwordSchema, profileSchema } from "@/lib/admin-settings-schemas";
 
 describe("admin settings validation", () => {
   it("accepts a valid profile and empty phone", () => {

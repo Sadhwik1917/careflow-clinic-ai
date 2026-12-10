@@ -71,16 +71,24 @@ export const CANONICAL_PUBLIC_ROUTES: CanonicalRouteConfig[] = [
 export function getPublicBaseUrl(): string {
   // 1. Explicit app/site URL configuration
   if (typeof process !== "undefined" && process.env) {
-    const candidate = process.env["APP_URL"] || process.env["VITE_APP_URL"] || process.env["SITE_URL"];
+    const candidate =
+      process.env["APP_URL"] ||
+      process.env["VITE_APP_URL"] ||
+      process.env["PUBLIC_SITE_URL"] ||
+      process.env["SITE_URL"] ||
+      process.env["CF_PAGES_URL"];
     if (candidate && candidate.trim()) {
-      return candidate.trim().replace(/\/+$/, "");
+      const clean = candidate.trim().replace(/\/+$/, "");
+      return clean.startsWith("http://") || clean.startsWith("https://") ? clean : `https://${clean}`;
     }
   }
 
   // 2. Vite client-side environment variable if available
-  if (typeof import.meta !== "undefined" && (import.meta as any).env) {
-    const metaEnv = (import.meta as any).env;
-    const candidate = metaEnv.VITE_APP_URL || metaEnv.VITE_SITE_URL || metaEnv.APP_URL;
+  const meta = import.meta as { env?: { VITE_APP_URL?: string; PUBLIC_SITE_URL?: string; VITE_SITE_URL?: string; APP_URL?: string; VITE_GOOGLE_SITE_VERIFICATION?: string } };
+  if (typeof import.meta !== "undefined" && meta.env) {
+    const metaEnv = meta.env;
+    const candidate =
+      metaEnv.VITE_APP_URL || metaEnv.PUBLIC_SITE_URL || metaEnv.VITE_SITE_URL || metaEnv.APP_URL;
     if (typeof candidate === "string" && candidate.trim()) {
       return candidate.trim().replace(/\/+$/, "");
     }
@@ -111,8 +119,9 @@ export function getGoogleSiteVerification(): string | undefined {
       return token.trim();
     }
   }
-  if (typeof import.meta !== "undefined" && (import.meta as any).env) {
-    const token = (import.meta as any).env.VITE_GOOGLE_SITE_VERIFICATION;
+  const meta = import.meta as { env?: { VITE_APP_URL?: string; PUBLIC_SITE_URL?: string; VITE_SITE_URL?: string; APP_URL?: string; VITE_GOOGLE_SITE_VERIFICATION?: string } };
+  if (typeof import.meta !== "undefined" && meta.env) {
+    const token = meta.env.VITE_GOOGLE_SITE_VERIFICATION;
     if (typeof token === "string" && token.trim()) {
       return token.trim();
     }

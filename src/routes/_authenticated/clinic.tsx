@@ -4,7 +4,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { availableWorkspaces, guardArea } from "@/lib/access";
 import { ownerGateRedirect } from "@/lib/verification";
 import { useQuery } from "@tanstack/react-query";
-import { NavHiddenPaths, NavTitleOverrides } from "@/components/careflow/application-shell";
+import { NavHiddenPaths, NavTitleOverrides } from "@/components/careflow/nav-context";
 import { RestrictionGate } from "@/components/careflow/restriction-overlay";
 import { clinicAiQuery, planStateQuery } from "@/lib/plan-state";
 import { clinicRestrictionQuery, restrictionBlocks } from "@/lib/clinic-restriction";

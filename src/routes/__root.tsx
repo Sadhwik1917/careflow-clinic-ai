@@ -12,7 +12,7 @@ import { useEffect, type ReactNode } from "react";
 
 import appCss from "../styles.css?url";
 import { AuthProvider } from "@/lib/auth";
-import { ThemeProvider, themeBootScript } from "@/lib/theme";
+import { ThemeProvider, themeBootScript, useTheme } from "@/lib/theme";
 import { Toaster } from "sileo";
 import { getGoogleSiteVerification } from "@/lib/seo";
 
@@ -122,8 +122,28 @@ function RootShell({ children }: { children: ReactNode }) {
   );
 }
 
+function ThemedToaster() {
+  const { resolvedTheme } = useTheme();
+  return <Toaster theme={resolvedTheme} position="top-right" />;
+}
+
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
+
+  useEffect(() => {
+    const handleWindowWheel = () => {
+      if (
+        document.activeElement instanceof HTMLInputElement &&
+        document.activeElement.type === "number"
+      ) {
+        document.activeElement.blur();
+      }
+    };
+    window.addEventListener("wheel", handleWindowWheel, { passive: true });
+    return () => {
+      window.removeEventListener("wheel", handleWindowWheel);
+    };
+  }, []);
 
   return (
     <QueryClientProvider client={queryClient}>
@@ -131,7 +151,7 @@ function RootComponent() {
       <ThemeProvider>
         <AuthProvider>
           <Outlet />
-          <Toaster theme="dark" position="top-right" />
+          <ThemedToaster />
         </AuthProvider>
       </ThemeProvider>
     </QueryClientProvider>

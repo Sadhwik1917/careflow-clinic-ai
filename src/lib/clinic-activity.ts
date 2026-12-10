@@ -33,7 +33,10 @@ type VRow = { id: string; event_type: string; reason: string | null; to_status: 
 type ARow = { id: string; action: string; created_at: string; metadata: unknown; actor: unknown };
 
 export function mergeClinicActivity(ver: VRow[], audit: ARow[], limit = ACTIVITY_LIMIT): ClinicActivity[] {
-  const name = (a: unknown) => one<{ display_name: string | null }>(a as any)?.display_name ?? null;
+  const name = (a: unknown) =>
+    one<{ display_name: string | null }>(
+      a as { display_name: string | null } | { display_name: string | null }[] | null | undefined,
+    )?.display_name ?? null;
   const v: ClinicActivity[] = ver.map(e => ({
     id: `v-${e.id}`, source: "verification", label: labelFor(e.event_type), actor: name(e.actor), created_at: e.created_at,
     reason: e.reason, result: e.event_type === "SUSPENDED" ? "Suspended" : e.event_type === "REINSTATED" ? "Active" : statusLabel[e.to_status] ?? null,

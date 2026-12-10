@@ -11,7 +11,7 @@ import { documentUpdateErrorMessage, reviewNoteProblem, updateStatusLabel, updat
 
 type Row = DocumentUpdate & { requirement: { label: string } | null };
 
-export const documentUpdatesQuery = (clinicId: string) => queryOptions({
+const documentUpdatesQuery = (clinicId: string) => queryOptions({
   queryKey: ["admin-verifications", "document-updates", clinicId],
   queryFn: async () => {
     const { data, error } = await supabase.from("clinic_document_updates")

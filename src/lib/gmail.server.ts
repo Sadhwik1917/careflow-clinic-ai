@@ -9,6 +9,29 @@
 import crypto from "node:crypto";
 import { buildMimeMessage, buildPatientActivationMimeMessage, base64UrlEncode } from "./invitation-email";
 
+type UntypedRow = {
+  clinic_id: string;
+  sender_email: string;
+  encrypted_refresh_token: string;
+  iv: string;
+  tag: string;
+  connected_at: string;
+  status: "ACTIVE" | "REVOKED";
+  [key: string]: unknown;
+};
+type UntypedQueryResult = PromiseLike<{ data: UntypedRow | null; error: { message?: string } | null }>;
+type UntypedQuery = UntypedQueryResult & {
+  select: (...args: unknown[]) => UntypedQuery;
+  insert: (values: Record<string, unknown>) => UntypedQuery;
+  update: (values: Record<string, unknown>) => UntypedQuery;
+  upsert: (values: Record<string, unknown>, opts?: Record<string, unknown>) => UntypedQuery;
+  delete: () => UntypedQuery;
+  eq: (col: string, val: unknown) => UntypedQuery;
+  maybeSingle: () => UntypedQueryResult;
+  single: () => UntypedQueryResult;
+};
+type UntypedDb = { from: (table: string) => UntypedQuery };
+
 export interface GmailConnectionRecord {
   clinicId: string;
   senderEmail: string;
@@ -39,6 +62,16 @@ export function getCanonicalAppUrl(): string {
   }
   if (process.env["VITE_APP_URL"]) {
     return process.env["VITE_APP_URL"].replace(/\/+$/, "");
+  }
+  if (process.env["PUBLIC_SITE_URL"]) {
+    return process.env["PUBLIC_SITE_URL"].replace(/\/+$/, "");
+  }
+  if (process.env["SITE_URL"]) {
+    return process.env["SITE_URL"].replace(/\/+$/, "");
+  }
+  if (process.env["CF_PAGES_URL"]) {
+    const cfUrl = process.env["CF_PAGES_URL"].trim();
+    return (cfUrl.startsWith("http://") || cfUrl.startsWith("https://") ? cfUrl : `https://${cfUrl}`).replace(/\/+$/, "");
   }
   if (process.env["VERCEL_PROJECT_PRODUCTION_URL"]) {
     return `https://${process.env["VERCEL_PROJECT_PRODUCTION_URL"]}`.replace(/\/+$/, "");
@@ -79,11 +112,116 @@ export function getGoogleRedirectUri(): string {
 
 function getEncryptionKey(): Buffer {
   const secret =
-    process.env["GMAIL_TOKEN_ENCRYPTION_KEY"] ||
-    process.env["GMAIL_CREDENTIALS_ENCRYPTION_KEY"] ||
-    process.env["SUPABASE_SERVICE_ROLE_KEY"] ||
-    "careflow-clinic-gmail-default-enc-key";
+    process.env["GMAIL_TOKEN_ENCRYPTION_KEY"]?.trim() ||
+    process.env["GMAIL_CREDENTIALS_ENCRYPTION_KEY"]?.trim();
+  if (!secret) {
+    throw new Error(
+      "Gmail token encryption key is not configured on the server (GMAIL_TOKEN_ENCRYPTION_KEY)."
+    );
+  }
   return crypto.createHash("sha256").update(secret).digest();
+}
+
+export function sanitizeGmailReturnToPath(value: unknown, fallback = "/clinic/dashboard"): string {
+  if (typeof value !== "string") return fallback;
+  const trimmed = value.trim();
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.startsWith("/\\")) {
+    return fallback;
+  }
+  if (/[\r\n\0]/.test(trimmed)) {
+    return fallback;
+  }
+  try {
+    const parsed = new URL(trimmed, "https://careflow.local");
+    if (parsed.origin !== "https://careflow.local") {
+      return fallback;
+    }
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return fallback;
+  }
+}
+
+function getOAuthStateSigningKey(): Buffer | null {
+  const secret =
+    process.env["GMAIL_TOKEN_ENCRYPTION_KEY"]?.trim() ||
+    process.env["GMAIL_CREDENTIALS_ENCRYPTION_KEY"]?.trim();
+  if (!secret) return null;
+  return crypto.createHash("sha256").update(`oauth-state:${secret}`).digest();
+}
+
+function computeOAuthStateSig(payloadWithoutSig: string, key: Buffer): string {
+  return crypto.createHmac("sha256", key).update(payloadWithoutSig).digest("base64url");
+}
+
+export function verifyGoogleOAuthState(stateRaw: string): {
+  clinicId: string;
+  nonce: string;
+  returnTo: string;
+} {
+  let parsed: unknown;
+  try {
+    const stateJson = Buffer.from(stateRaw, "base64url").toString("utf8");
+    parsed = JSON.parse(stateJson);
+  } catch {
+    throw new Error("Invalid authorization state.");
+  }
+
+  if (!parsed || typeof parsed !== "object") {
+    throw new Error("Invalid authorization state.");
+  }
+
+  const state = parsed as {
+    clinicId?: unknown;
+    nonce?: unknown;
+    timestamp?: unknown;
+    returnTo?: unknown;
+    sig?: unknown;
+  };
+
+  const clinicId = typeof state.clinicId === "string" ? state.clinicId.trim() : "";
+  const nonce = typeof state.nonce === "string" ? state.nonce.trim() : "";
+  const timestamp = typeof state.timestamp === "number" ? state.timestamp : 0;
+  const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+  if (!uuidRegex.test(clinicId) || !nonce) {
+    throw new Error("Invalid authorization state.");
+  }
+
+  // Enforce 30-minute OAuth state lifetime
+  const now = Date.now();
+  if (!Number.isFinite(timestamp) || timestamp <= 0 || now - timestamp > 30 * 60 * 1000 || timestamp - now > 5 * 60 * 1000) {
+    throw new Error("Authorization session expired. Please reconnect Gmail from Settings.");
+  }
+
+  const signingKey = getOAuthStateSigningKey();
+  if (!signingKey) {
+    throw new Error("Gmail encryption key is not configured on the server.");
+  }
+
+  const returnTo = typeof state.returnTo === "string" ? state.returnTo : undefined;
+  const payloadBase: { clinicId: string; nonce: string; timestamp: number; returnTo?: string } = {
+    clinicId,
+    nonce,
+    timestamp,
+  };
+  if (returnTo !== undefined) {
+    payloadBase.returnTo = returnTo;
+  }
+
+  const expectedSig = computeOAuthStateSig(JSON.stringify(payloadBase), signingKey);
+  const providedSig = typeof state.sig === "string" ? state.sig : "";
+  const expectedBuf = Buffer.from(expectedSig, "utf8");
+  const providedBuf = Buffer.from(providedSig, "utf8");
+  if (expectedBuf.length !== providedBuf.length || !crypto.timingSafeEqual(expectedBuf, providedBuf)) {
+    throw new Error("Invalid authorization state signature.");
+  }
+
+  return {
+    clinicId,
+    nonce,
+    returnTo: sanitizeGmailReturnToPath(returnTo),
+  };
 }
 
 /** Encrypts sensitive refresh tokens using AES-256-GCM before storage */
@@ -139,7 +277,7 @@ export async function loadClinicGmailConnectionRecord(
     if (!db) {
       return null;
     }
-    const { data, error } = await (db as any)
+    const { data, error } = await (db as unknown as UntypedDb)
       .from("clinic_gmail_connections")
       .select("clinic_id, sender_email, encrypted_refresh_token, iv, tag, status, connected_at")
       .eq("clinic_id", clinicId)
@@ -182,13 +320,17 @@ export function generateGoogleOAuthUrl(clinicId: string, stateNonce: string, ret
     "https://www.googleapis.com/auth/userinfo.email",
   ].join(" ");
 
-  const statePayloadObj: { clinicId: string; nonce: string; timestamp: number; returnTo?: string } = {
+  const statePayloadObj: { clinicId: string; nonce: string; timestamp: number; returnTo?: string; sig?: string } = {
     clinicId,
     nonce: stateNonce,
     timestamp: Date.now(),
   };
   if (returnTo) {
-    statePayloadObj.returnTo = returnTo;
+    statePayloadObj.returnTo = sanitizeGmailReturnToPath(returnTo);
+  }
+  const signingKey = getOAuthStateSigningKey();
+  if (signingKey) {
+    statePayloadObj.sig = computeOAuthStateSig(JSON.stringify(statePayloadObj), signingKey);
   }
 
   const statePayload = Buffer.from(
@@ -295,7 +437,7 @@ export async function exchangeAndStoreGoogleAuth(
     try {
       const db = await getAdminDb();
       if (db) {
-        await (db as any)
+        await (db as unknown as UntypedDb)
           .from("clinic_gmail_connections")
           .update({
             sender_email: authorizedEmail,
@@ -329,7 +471,7 @@ export async function exchangeAndStoreGoogleAuth(
   try {
     const db = await getAdminDb();
     if (db) {
-      const { error: upsertErr } = await (db as any)
+      const { error: upsertErr } = await (db as unknown as UntypedDb)
         .from("clinic_gmail_connections")
         .upsert(
           {
@@ -391,7 +533,7 @@ export async function disconnectClinicGmail(clinicId: string): Promise<{ ok: tru
   try {
     const db = await getAdminDb();
     if (db) {
-      await (db as any)
+      await (db as unknown as UntypedDb)
         .from("clinic_gmail_connections")
         .update({ status: "REVOKED", updated_at: new Date().toISOString() })
         .eq("clinic_id", clinicId);
@@ -434,7 +576,7 @@ async function getFreshAccessToken(record: GmailConnectionRecord): Promise<strin
       try {
         const db = await getAdminDb();
         if (db) {
-          await (db as any)
+          await (db as unknown as UntypedDb)
             .from("clinic_gmail_connections")
             .update({ status: "REVOKED", updated_at: new Date().toISOString() })
             .eq("clinic_id", record.clinicId);
@@ -512,7 +654,7 @@ export async function sendClinicInvitationEmail(params: {
       try {
         const db = await getAdminDb();
         if (db) {
-          await (db as any)
+          await (db as unknown as UntypedDb)
             .from("clinic_gmail_connections")
             .update({ status: "REVOKED", updated_at: new Date().toISOString() })
             .eq("clinic_id", record.clinicId);
@@ -583,7 +725,7 @@ export async function sendPatientActivationEmail(params: {
       try {
         const db = await getAdminDb();
         if (db) {
-          await (db as any)
+          await (db as unknown as UntypedDb)
             .from("clinic_gmail_connections")
             .update({ status: "REVOKED", updated_at: new Date().toISOString() })
             .eq("clinic_id", record.clinicId);

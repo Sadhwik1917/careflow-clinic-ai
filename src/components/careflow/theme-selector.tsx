@@ -1,6 +1,7 @@
 import { Monitor, Moon, Sun } from "lucide-react";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { parseTheme, useTheme } from "@/lib/theme";
+import { useTheme } from "@/lib/theme";
+import { parseTheme } from "@/lib/theme-utils";
 
 const options = [
   { value: "light", label: "Light", icon: Sun },

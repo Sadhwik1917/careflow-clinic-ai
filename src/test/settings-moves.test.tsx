@@ -53,11 +53,11 @@ vi.mock("@tanstack/react-start", () => ({
   createServerFn: () => ({
     middleware: () => ({
       validator: () => ({
-        handler: (fn: any) => fn,
+        handler: (fn: unknown) => fn,
       }),
     }),
   }),
-  useServerFn: (fn: any) => fn,
+  useServerFn: (fn: unknown) => fn,
 }));
 
 vi.mock("@/lib/team.functions", () => ({
@@ -135,7 +135,7 @@ describe("Move AI Credits and Gmail Connection to Settings", () => {
           role: "OWNER",
           status: "ACTIVE",
         },
-      } as any);
+      } as unknown as ReturnType<typeof ClinicAiRoute.useRouteContext>);
 
       const PageComponent = ClinicAiRoute.options.component!;
       renderWithClient(<PageComponent />);
@@ -168,7 +168,7 @@ describe("Move AI Credits and Gmail Connection to Settings", () => {
           period_end: "2026-11-01",
         },
         error: null,
-      } as any);
+      } as unknown as Awaited<ReturnType<typeof supabase.rpc>>);
 
       renderWithClient(<AiUsageCard clinicId="c1" />);
 
@@ -197,7 +197,7 @@ describe("Move AI Credits and Gmail Connection to Settings", () => {
           throttled: true,
         },
         error: null,
-      } as any);
+      } as unknown as Awaited<ReturnType<typeof supabase.rpc>>);
 
       renderWithClient(<AiUsageCard clinicId="c1" />);
 
@@ -216,7 +216,7 @@ describe("Move AI Credits and Gmail Connection to Settings", () => {
           included: false,
         },
         error: null,
-      } as any);
+      } as unknown as Awaited<ReturnType<typeof supabase.rpc>>);
 
       renderWithClient(<AiUsageCard clinicId="c1" />);
 

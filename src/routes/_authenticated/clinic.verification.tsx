@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { queryOptions, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { FileText, Loader2, Upload } from "lucide-react";
@@ -60,7 +60,7 @@ function Page() {
   const canUpdate = canRequestDocumentUpdate(status, data.clinic.status, rev?.status === "OPEN");
   const latestUpdates = latestByRequirement(data.updates);
   const refresh = () => qc.invalidateQueries({ queryKey: ["verification", clinicId] });
-  const reqs = data.reqs.filter(r => r.clinic_type === c.clinic_type);
+  const reqs = useMemo(() => data.reqs.filter(r => r.clinic_type === c.clinic_type), [data.reqs, c.clinic_type]);
   const problems = submissionProblems(c, data.reqs, data.docs.filter(d => reqs.some(r => r.id === d.requirement_id)));
 
   // Clear uploaded files that never got registered (e.g. an interrupted upload or replacement).
@@ -73,7 +73,7 @@ function Page() {
         if (orphans.length) await supabase.storage.from(BUCKET).remove(orphans);
       }
     })();
-  }, [editable, clinicId, data.docs, reqs.map(r => r.id).join()]);
+  }, [editable, clinicId, data.docs, reqs]);
 
   async function saveDetails(e: FormEvent) {
     e.preventDefault(); setBusy("details"); setMessage(null);
