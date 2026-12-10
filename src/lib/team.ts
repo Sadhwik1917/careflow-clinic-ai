@@ -79,7 +79,7 @@ export const doctorOnboardingSchema = z.object({
   qualification: optionalText(200),
   experience_years: z.preprocess(
     v => (typeof v === "string" && v.trim() === "" ? 0 : v),
-    z.coerce.number().int("Enter whole years.").min(0, "Experience cannot be negative.").max(70, "Enter realistic years.").catch(0).default(0)
+    z.coerce.number().int("Enter whole years.").min(0, "Experience cannot be negative.").max(70, "Enter realistic years.").default(0)
   ),
   license_number: optionalText(80),
   consultation_fee: z.preprocess(

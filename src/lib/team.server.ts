@@ -1,6 +1,18 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/integrations/supabase/types";
-import { TEAM_PAGE_SIZE, doctorFieldsSchema, doctorSearchExpression, teamSearchTerm, maskEmail, type DoctorFilters, type StaffFilters } from "./team";
+import {
+  TEAM_PAGE_SIZE,
+  doctorFieldsSchema,
+  doctorOnboardingSchema,
+  doctorSearchExpression,
+  maskEmail,
+  staffOnboardingSchema,
+  teamSearchTerm,
+  type DoctorFilters,
+  type DoctorOnboardingInput,
+  type StaffFilters,
+  type StaffOnboardingInput,
+} from "./team";
 
 type Client = SupabaseClient<Database>;
 type DynamicRpcClient = {
@@ -134,8 +146,8 @@ export async function resolveClinicMemberNameMap(
         privilegedDb.from("doctor_profiles").select("user_id").eq("clinic_id", clinicId),
       ]);
       const allClinicUserIds = new Set<string>();
-      (membersRes.data ?? []).forEach((m: any) => m?.user_id && allClinicUserIds.add(m.user_id));
-      (doctorsRes.data ?? []).forEach((d: any) => d?.user_id && allClinicUserIds.add(d.user_id));
+      (membersRes.data ?? []).forEach((m: { user_id?: string | null }) => m?.user_id && allClinicUserIds.add(m.user_id));
+      (doctorsRes.data ?? []).forEach((d: { user_id?: string | null }) => d?.user_id && allClinicUserIds.add(d.user_id));
       missingUserIds = [...allClinicUserIds].filter(id => !nameMap.get(id));
     } catch {
       // Fallback
@@ -166,10 +178,21 @@ export async function resolveClinicMemberNameMap(
 
   // 4. For any users still missing a display_name, check auth metadata and self-heal
   const stillMissing = missingUserIds.filter(id => !nameMap.get(id));
-  if (stillMissing.length > 0 && typeof (privilegedDb as any).auth?.admin?.getUserById === "function") {
+  const authAdmin = (
+    privilegedDb as {
+      auth?: {
+        admin?: {
+          getUserById?: (id: string) => Promise<{
+            data?: { user?: { user_metadata?: { display_name?: string; full_name?: string; name?: string }; email?: string | null } | null };
+          }>;
+        };
+      };
+    }
+  ).auth?.admin;
+  if (stillMissing.length > 0 && typeof authAdmin?.getUserById === "function") {
     try {
       for (const uid of stillMissing) {
-        const { data: authUser } = await (privilegedDb as any).auth.admin.getUserById(uid);
+        const { data: authUser } = await authAdmin.getUserById(uid);
         const meta = authUser?.user?.user_metadata || {};
         const metaName = meta.display_name || meta.full_name || meta.name;
         if (typeof metaName === "string" && metaName.trim()) {
@@ -208,7 +231,7 @@ export async function readDoctors(db: Client, clinicId: string, filters: DoctorF
   if (error) throw new Error("Doctors couldn't load. Please try again.");
 
   // Secondary pass: if any returned doctor is still missing from names map, resolve them explicitly
-  const returnedUserIds = (data ?? []).map((d: any) => d.user_id).filter(Boolean);
+  const returnedUserIds = (data ?? []).map((d: { user_id?: string | null }) => d.user_id).filter((id): id is string => Boolean(id));
   const missingInMap = returnedUserIds.filter(id => !names.get(id));
   if (missingInMap.length > 0) {
     const additionalNames = await resolveClinicMemberNameMap(db, clinicId, missingInMap);
@@ -261,7 +284,7 @@ export async function readStaff(db: Client, clinicId: string, filters: StaffFilt
   if (error) throw new Error("Staff couldn't load. Please try again.");
 
   // Secondary pass: if any returned staff member is still missing from names map, resolve them explicitly
-  const returnedUserIds = (data ?? []).map((m: any) => m.user_id).filter(Boolean);
+  const returnedUserIds = (data ?? []).map((m: { user_id?: string | null }) => m.user_id).filter((id): id is string => Boolean(id));
   const missingInMap = returnedUserIds.filter(id => !names.get(id));
   if (missingInMap.length > 0) {
     const additionalNames = await resolveClinicMemberNameMap(db, clinicId, missingInMap);
@@ -279,6 +302,91 @@ export async function readInvitations(db: Client, clinicId: string) {
   return data ?? [];
 }
 
+async function isClinicOperationalForTeamFallback(db: Client, clinicId: string): Promise<boolean> {
+  const [clinicRes, verifRes] = await Promise.all([
+    db.from("clinics").select("status").eq("id", clinicId).maybeSingle(),
+    db.from("clinic_verifications").select("status").eq("clinic_id", clinicId).maybeSingle(),
+  ]);
+
+  const clinicStatus = clinicRes.data?.status;
+  if (clinicStatus === "INACTIVE" || clinicStatus === "SUSPENDED") {
+    return false;
+  }
+
+  // If the client can read verification/subscription state directly (e.g., supabaseAdmin),
+  // compute exact private.clinic_is_operational semantics without relying on public.clinic_is_operational,
+  // which is revoked from service_role/anon and requires pre-existing clinic membership.
+  if (typeof clinicStatus === "string" && verifRes.data !== null && verifRes.data !== undefined) {
+    if (clinicStatus !== "ACTIVE") return false;
+
+    const verifStatus = verifRes.data.status;
+    let isVerified = verifStatus === "APPROVED";
+    if (!isVerified && verifStatus === "PENDING_REVIEW") {
+      const { data: rev } = await db
+        .from("clinic_reverifications")
+        .select("status")
+        .eq("clinic_id", clinicId)
+        .eq("status", "RESPONDED")
+        .maybeSingle();
+      if (rev) isVerified = true;
+    }
+    if (!isVerified) return false;
+
+    const [subRes, eventsRes] = await Promise.all([
+      db
+        .from("subscription_clinics")
+        .select("subscription:clinic_subscriptions(status, trial_end_date)")
+        .eq("clinic_id", clinicId),
+      db
+        .from("verification_events")
+        .select("event_type, created_at")
+        .eq("clinic_id", clinicId)
+        .in("event_type", [
+          "APPROVED",
+          "CHANGES_REQUESTED",
+          "REJECTED",
+          "REVOKED_AFTER_APPROVAL",
+          "REINSTATED",
+          "SUSPENDED",
+        ])
+        .order("created_at", { ascending: false })
+        .limit(5),
+    ]);
+
+    const now = Date.now();
+    const subRows = (subRes.data ?? []) as Array<{
+      subscription?:
+        | { status?: string; trial_end_date?: string | null }
+        | Array<{ status?: string; trial_end_date?: string | null }>
+        | null;
+    }>;
+    const hasActivePlan = subRows.some((item) => {
+      const sub = Array.isArray(item.subscription) ? item.subscription[0] : item.subscription;
+      if (!sub) return false;
+      if (sub.status === "ACTIVE") return true;
+      if (sub.status === "TRIAL_ACTIVE" && sub.trial_end_date && new Date(sub.trial_end_date).getTime() > now) {
+        return true;
+      }
+      return false;
+    });
+    if (!hasActivePlan) return false;
+
+    const latestEvent = eventsRes.data?.[0]?.event_type;
+    if (latestEvent === "SUSPENDED" || latestEvent === "REVOKED_AFTER_APPROVAL") {
+      return false;
+    }
+
+    return true;
+  }
+
+  const { data: op, error: opErr } = await db.rpc("clinic_is_operational", { p_clinic: clinicId });
+  if (op === false) return false;
+  if (opErr) {
+    return isFunctionMissingError(opErr);
+  }
+  return op === true;
+}
+
 export async function previewInvitation(
   db: Client,
   token: string,
@@ -290,7 +398,7 @@ export async function previewInvitation(
   }
 
   // 1. Try public database RPC if available
-  const rpcRes = await (db as unknown as DynamicRpcClient).rpc("preview_clinic_invitation", { p_invitation: token });
+  const rpcRes = await db.rpc("preview_clinic_invitation", { p_invitation: token });
   if (!rpcRes.error && rpcRes.data) {
     const raw = Array.isArray(rpcRes.data) ? rpcRes.data[0] : rpcRes.data;
     if (raw && typeof raw === "object") {
@@ -304,8 +412,30 @@ export async function previewInvitation(
         ACCEPTED: "ALREADY_ACCEPTED",
         NON_OPERATIONAL: "CLINIC_NOT_OPERATIONAL",
       };
-      const rawEmail = typeof d["email"] === "string" ? d["email"] : undefined;
-      const maskedEmail = typeof d["masked_email"] === "string" ? d["masked_email"] : (rawEmail ? maskEmail(rawEmail) : undefined);
+      let rawEmail = typeof d["email"] === "string" ? d["email"] : undefined;
+      if (!rawEmail && callerEmail) {
+        try {
+          const { data: emailRow } = await db
+            .from("clinic_invitations")
+            .select("email")
+            .eq("id", token)
+            .maybeSingle();
+          if (
+            emailRow?.email &&
+            emailRow.email.trim().toLowerCase() === callerEmail.trim().toLowerCase()
+          ) {
+            rawEmail = emailRow.email;
+          }
+        } catch {
+          // Caller lacks direct table read access; keep unmasked email undisclosed
+        }
+      }
+      const maskedEmail =
+        typeof d["masked_email"] === "string"
+          ? d["masked_email"]
+          : rawEmail
+            ? maskEmail(rawEmail)
+            : undefined;
       return {
         valid,
         reason: valid ? undefined : (reasonMap[status] ?? "NOT_FOUND"),
@@ -319,9 +449,9 @@ export async function previewInvitation(
     }
   }
 
-  // 2. Pure database query fallback
+  // 2. Pure database query fallback (unmigrated environment or unit test mock)
   const { data: inv } = await db.from("clinic_invitations").select("*").eq("id", token).maybeSingle();
-  if (!inv) return { valid: false, reason: "NOT_FOUND" };
+  if (!inv || (inv.role !== "DOCTOR" && inv.role !== "STAFF")) return { valid: false, reason: "NOT_FOUND" };
 
   const { data: clinic } = await db.from("clinics").select("name, display_name, status").eq("id", inv.clinic_id).maybeSingle();
   const clinicName = clinic?.display_name || clinic?.name || "Clinic";
@@ -335,21 +465,18 @@ export async function previewInvitation(
   if (inv.status === "ACCEPTED") {
     return { valid: false, reason: "ALREADY_ACCEPTED", clinicName, role: inv.role as "DOCTOR" | "STAFF", email: returnedEmail, maskedEmail };
   }
+
+  const operational = await isClinicOperationalForTeamFallback(db, inv.clinic_id);
+  if (!operational) {
+    return { valid: false, reason: "CLINIC_NOT_OPERATIONAL", clinicName, role: inv.role as "DOCTOR" | "STAFF", email: returnedEmail, maskedEmail };
+  }
+
   if (inv.status === "EXPIRED" || new Date(inv.expires_at).getTime() <= Date.now()) {
     // Persistently mark expired invitation in database if found pending past expiry
     if (inv.status === "PENDING") {
       await db.from("clinic_invitations").update({ status: "EXPIRED" }).eq("id", token);
     }
     return { valid: false, reason: "EXPIRED", clinicName, role: inv.role as "DOCTOR" | "STAFF", email: returnedEmail, maskedEmail, expiresAt: inv.expires_at };
-  }
-
-  if (clinic?.status === "INACTIVE") {
-    return { valid: false, reason: "CLINIC_NOT_OPERATIONAL", clinicName, role: inv.role as "DOCTOR" | "STAFF", email: returnedEmail, maskedEmail };
-  }
-
-  const { data: op } = await db.rpc("clinic_is_operational", { p_clinic: inv.clinic_id });
-  if (op === false) {
-    return { valid: false, reason: "CLINIC_NOT_OPERATIONAL", clinicName, role: inv.role as "DOCTOR" | "STAFF", email: returnedEmail, maskedEmail };
   }
 
   return {
@@ -363,14 +490,92 @@ export async function previewInvitation(
   };
 }
 
+function normalizeDoctorProfileFields(profile: DoctorOnboardingInput) {
+  return {
+    specialization: profile.specialization || "General Practice",
+    department: profile.department ?? null,
+    qualification: profile.qualification ?? null,
+    experience_years: profile.experience_years ?? 0,
+    license_number: profile.license_number ?? null,
+    consultation_fee: profile.consultation_fee ?? null,
+    bio: profile.bio ?? null,
+    status: "ACTIVE" as const,
+  };
+}
+
+function serializeDoctorOnboardingForRpc(profile: DoctorOnboardingInput) {
+  return {
+    ...(profile.displayName ? { displayName: profile.displayName } : {}),
+    specialization: profile.specialization || "General Practice",
+    department: profile.department ?? null,
+    qualification: profile.qualification ?? null,
+    experience_years: profile.experience_years ?? 0,
+    license_number: profile.license_number ?? null,
+    consultation_fee: profile.consultation_fee ?? null,
+    bio: profile.bio ?? null,
+  };
+}
+
+function parseOnboardingInputs(onboarding?: {
+  doctorProfile?: DoctorOnboardingInput | undefined;
+  staffProfile?: StaffOnboardingInput | undefined;
+}): {
+  doctorProfile?: DoctorOnboardingInput | undefined;
+  staffProfile?: StaffOnboardingInput | undefined;
+} {
+  const doctorProfile = onboarding?.doctorProfile
+    ? doctorOnboardingSchema.parse({
+        ...onboarding.doctorProfile,
+        displayName: onboarding.doctorProfile.displayName ?? undefined,
+        department: onboarding.doctorProfile.department ?? undefined,
+        qualification: onboarding.doctorProfile.qualification ?? undefined,
+        license_number: onboarding.doctorProfile.license_number ?? undefined,
+        bio: onboarding.doctorProfile.bio ?? undefined,
+      })
+    : undefined;
+
+  const staffProfile = onboarding?.staffProfile
+    ? staffOnboardingSchema.parse({
+        ...onboarding.staffProfile,
+        displayName: onboarding.staffProfile.displayName ?? undefined,
+        phone: onboarding.staffProfile.phone ?? undefined,
+      })
+    : undefined;
+
+  return { doctorProfile, staffProfile };
+}
+
+async function persistAcceptedProfileDetailsFallback(
+  db: Client,
+  userId: string,
+  displayName?: string | null,
+  phone?: string | null
+): Promise<void> {
+  const cleanName = displayName?.trim() || undefined;
+  const cleanPhone = phone?.trim() || undefined;
+  if (!cleanName && !cleanPhone) return;
+
+  const patch: { display_name?: string; phone?: string } = {};
+  if (cleanName) patch.display_name = cleanName;
+  if (cleanPhone) patch.phone = cleanPhone;
+
+  const { error } = await db
+    .from("profiles")
+    .update(patch)
+    .eq("id", userId);
+  if (error) {
+    throw new Error("Failed to save your onboarding profile details.");
+  }
+}
+
 export async function acceptInvitation(
   db: Client,
   userId: string,
   userEmail: string,
   token: string,
   onboarding?: {
-    doctorProfile?: import("./team").DoctorOnboardingInput | undefined;
-    staffProfile?: import("./team").StaffOnboardingInput | undefined;
+    doctorProfile?: DoctorOnboardingInput | undefined;
+    staffProfile?: StaffOnboardingInput | undefined;
   }
 ): Promise<{ ok: true; clinicId: string; role: "DOCTOR" | "STAFF" }> {
   const { z } = await import("zod");
@@ -378,44 +583,71 @@ export async function acceptInvitation(
     throw new Error("Invalid invitation token.");
   }
 
-  // 1. Try atomic database RPC
-  const rpcRes = await (db as unknown as DynamicRpcClient).rpc("accept_clinic_invitation", { p_invitation: token });
+  const parsedOnboarding = parseOnboardingInputs(onboarding);
+  const chosenName =
+    parsedOnboarding.doctorProfile?.displayName ||
+    parsedOnboarding.staffProfile?.displayName ||
+    null;
+
+  const rpcDoctorPayload = parsedOnboarding.doctorProfile
+    ? serializeDoctorOnboardingForRpc(parsedOnboarding.doctorProfile)
+    : null;
+  const rpcStaffPayload = parsedOnboarding.staffProfile
+    ? {
+        ...(parsedOnboarding.staffProfile.displayName
+          ? { displayName: parsedOnboarding.staffProfile.displayName }
+          : {}),
+        ...(parsedOnboarding.staffProfile.phone
+          ? { phone: parsedOnboarding.staffProfile.phone }
+          : {}),
+      }
+    : null;
+
+  // 1. Try single atomic database RPC (all writes occur inside one PostgreSQL transaction)
+  const rpcRes = await db.rpc("accept_clinic_invitation", {
+    p_invitation: token,
+    p_display_name: chosenName,
+    p_doctor_profile: rpcDoctorPayload,
+    p_staff_profile: rpcStaffPayload,
+  });
+
   if (!rpcRes.error && rpcRes.data && typeof rpcRes.data === "object") {
     const d = rpcRes.data as Record<string, unknown>;
     if (d["success"] === false) {
       throw new Error(String(d["error"] || "Failed to accept invitation."));
     }
 
-    const chosenName = onboarding?.doctorProfile?.displayName || onboarding?.staffProfile?.displayName;
-    if (chosenName && chosenName.trim()) {
-      try {
-        let privilegedDb = db;
-        if (process.env["SUPABASE_SERVICE_ROLE_KEY"] && process.env["SUPABASE_URL"]) {
-          const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-          privilegedDb = supabaseAdmin as unknown as Client;
-        }
-        await privilegedDb.from("profiles").update({ display_name: chosenName.trim() }).eq("id", userId);
-      } catch {
-        // Continue if profile update failed
-      }
+    const acceptedClinicId = typeof d["clinic_id"] === "string" ? d["clinic_id"].trim() : "";
+    const acceptedRole = d["role"];
+    if (!acceptedClinicId || (acceptedRole !== "DOCTOR" && acceptedRole !== "STAFF")) {
+      throw new Error("Invalid invitation acceptance response.");
     }
 
+    // Zero post-RPC writes: membership, doctor profile, display name, invitation status,
+    // audit log, and owner notification all committed or rolled back atomically inside the RPC.
     return {
       ok: true,
-      clinicId: String(d["clinic_id"]),
-      role: d["role"] as "DOCTOR" | "STAFF",
+      clinicId: acceptedClinicId,
+      role: acceptedRole,
     };
   }
 
-  // If RPC returned a specific business logic rejection, forward it
+  // Forward authoritative business/authorization rejections from the RPC directly
   if (rpcRes.error && !isFunctionMissingError(rpcRes.error)) {
     throw new Error(rpcRes.error.message);
   }
 
-  // 2. Direct transactional check fallback
-  const { data: profile } = await db.from("profiles").select("status").eq("id", userId).maybeSingle();
+  // 2. Fallback only when the atomic RPC is absent (unmigrated DB or unit test mock)
+  const { data: profile } = await db
+    .from("profiles")
+    .select("status, platform_role")
+    .eq("id", userId)
+    .maybeSingle();
   if (profile?.status !== "ACTIVE") {
     throw new Error("Active account profile required.");
+  }
+  if (profile.platform_role && profile.platform_role !== "USER") {
+    throw new Error("Platform administrators cannot accept clinic invitations.");
   }
 
   let privilegedDb = db;
@@ -428,9 +660,25 @@ export async function acceptInvitation(
     }
   }
 
-  const { data: inv, error: invError } = await privilegedDb.from("clinic_invitations").select("*").eq("id", token).maybeSingle();
+  const { data: inv, error: invError } = await privilegedDb
+    .from("clinic_invitations")
+    .select("*")
+    .eq("id", token)
+    .maybeSingle();
   if (invError || !inv) {
     throw new Error("Invitation not found.");
+  }
+
+  if (inv.role !== "DOCTOR" && inv.role !== "STAFF") {
+    throw new Error("Only doctor or staff invitations are allowed.");
+  }
+
+  if (inv.role !== "DOCTOR" && parsedOnboarding.doctorProfile) {
+    throw new Error("Doctor profile details are not allowed for non-doctor invitations.");
+  }
+
+  if (inv.role !== "STAFF" && parsedOnboarding.staffProfile) {
+    throw new Error("Staff profile details are not allowed for non-staff invitations.");
   }
 
   if (inv.status === "ACCEPTED") {
@@ -439,78 +687,134 @@ export async function acceptInvitation(
   if (inv.status === "CANCELLED") {
     throw new Error("This invitation has been cancelled by the clinic.");
   }
-  if (inv.status !== "PENDING" || new Date(inv.expires_at).getTime() <= Date.now()) {
-    if (inv.status === "PENDING") {
-      await privilegedDb.from("clinic_invitations").update({ status: "EXPIRED" }).eq("id", token);
-    }
+  if (inv.status === "EXPIRED") {
     throw new Error("This invitation has expired.");
   }
-
-  const { data: clinic } = await privilegedDb.from("clinics").select("status").eq("id", inv.clinic_id).maybeSingle();
-  if (clinic?.status === "INACTIVE") {
-    throw new Error("This clinic is not currently operational.");
-  }
-
-  const { data: op } = await privilegedDb.rpc("clinic_is_operational", { p_clinic: inv.clinic_id });
-  if (op === false) {
-    throw new Error("This clinic is not currently operational.");
+  if (inv.status !== "PENDING") {
+    throw new Error("This invitation is no longer valid.");
   }
 
   if (!userEmail || userEmail.trim().toLowerCase() !== inv.email.trim().toLowerCase()) {
     throw new Error("This invitation was sent to a different email address.");
   }
 
-  if (inv.role !== "DOCTOR" && inv.role !== "STAFF") {
-    throw new Error("Only doctor or staff invitations are allowed.");
+  const operational = await isClinicOperationalForTeamFallback(privilegedDb, inv.clinic_id);
+  if (!operational) {
+    throw new Error("This clinic is not currently operational.");
+  }
+
+  if (new Date(inv.expires_at).getTime() <= Date.now()) {
+    await privilegedDb.from("clinic_invitations").update({ status: "EXPIRED" }).eq("id", token);
+    throw new Error("This invitation has expired.");
   }
 
   // Check if member already exists in clinic
-  const { data: existing } = await privilegedDb.from("clinic_members").select("*").eq("clinic_id", inv.clinic_id).eq("user_id", userId).maybeSingle();
+  const { data: existing, error: existingErr } = await privilegedDb
+    .from("clinic_members")
+    .select("*")
+    .eq("clinic_id", inv.clinic_id)
+    .eq("user_id", userId)
+    .maybeSingle();
+
+  if (existingErr) {
+    throw new Error("Could not verify existing clinic membership.");
+  }
 
   if (existing) {
+    if (existing.role === "OWNER") {
+      throw new Error("Clinic owner membership cannot be modified through an invitation.");
+    }
     if (existing.status === "ACTIVE") {
       throw new Error("You are already an active member of this clinic.");
     }
-    await privilegedDb.from("clinic_members").update({ role: inv.role, status: "ACTIVE", updated_at: new Date().toISOString() }).eq("id", existing.id);
+    const { error: reactivateErr } = await privilegedDb
+      .from("clinic_members")
+      .update({
+        role: inv.role,
+        status: "ACTIVE",
+        joined_at: existing.joined_at ?? new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", existing.id);
+    if (reactivateErr) {
+      throw new Error("Failed to reactivate clinic membership.");
+    }
   } else {
-    await privilegedDb.from("clinic_members").insert({
+    const { error: memberInsertErr } = await privilegedDb.from("clinic_members").insert({
       clinic_id: inv.clinic_id,
       user_id: userId,
       role: inv.role,
       status: "ACTIVE",
       joined_at: new Date().toISOString(),
     });
-  }
-
-  if (inv.role === "DOCTOR") {
-    const docData = {
-      clinic_id: inv.clinic_id,
-      user_id: userId,
-      specialization: onboarding?.doctorProfile?.specialization || "General Practice",
-      department: onboarding?.doctorProfile?.department ?? null,
-      qualification: onboarding?.doctorProfile?.qualification ?? null,
-      experience_years: onboarding?.doctorProfile?.experience_years ?? 0,
-      license_number: onboarding?.doctorProfile?.license_number ?? null,
-      consultation_fee: onboarding?.doctorProfile?.consultation_fee ?? null,
-      bio: onboarding?.doctorProfile?.bio ?? null,
-      status: "ACTIVE" as const,
-    };
-    const { data: existingDoc } = await privilegedDb.from("doctor_profiles").select("id").eq("clinic_id", inv.clinic_id).eq("user_id", userId).maybeSingle();
-    if (!existingDoc) {
-      await privilegedDb.from("doctor_profiles").insert(docData);
-    } else {
-      await privilegedDb.from("doctor_profiles").update(docData).eq("id", existingDoc.id);
+    if (memberInsertErr) {
+      throw new Error("Failed to create clinic membership.");
     }
   }
 
-  const chosenName = onboarding?.doctorProfile?.displayName || onboarding?.staffProfile?.displayName;
-  if (chosenName && chosenName.trim()) {
-    await privilegedDb.from("profiles").update({ display_name: chosenName.trim() }).eq("id", userId);
+  if (inv.role === "DOCTOR") {
+    const docFields = normalizeDoctorProfileFields(
+      parsedOnboarding.doctorProfile ?? { specialization: "General Practice", experience_years: 0 }
+    );
+    const { data: existingDoc, error: existingDocErr } = await privilegedDb
+      .from("doctor_profiles")
+      .select("id")
+      .eq("clinic_id", inv.clinic_id)
+      .eq("user_id", userId)
+      .maybeSingle();
+
+    if (existingDocErr) {
+      throw new Error("Failed to look up doctor profile.");
+    }
+
+    if (!existingDoc) {
+      const { error: insertDocErr } = await privilegedDb.from("doctor_profiles").insert({
+        clinic_id: inv.clinic_id,
+        user_id: userId,
+        ...docFields,
+      });
+      if (insertDocErr) {
+        throw new Error("Failed to save doctor profile details.");
+      }
+    } else if (parsedOnboarding.doctorProfile) {
+      const { error: updateDocErr } = await privilegedDb
+        .from("doctor_profiles")
+        .update({
+          clinic_id: inv.clinic_id,
+          user_id: userId,
+          ...docFields,
+        })
+        .eq("id", existingDoc.id);
+      if (updateDocErr) {
+        throw new Error("Failed to save doctor profile details.");
+      }
+    } else {
+      const { error: reactivateDocErr } = await privilegedDb
+        .from("doctor_profiles")
+        .update({ status: "ACTIVE" })
+        .eq("id", existingDoc.id);
+      if (reactivateDocErr) {
+        throw new Error("Failed to reactivate doctor profile.");
+      }
+    }
   }
 
-  await privilegedDb.from("clinic_invitations").update({ status: "ACCEPTED" }).eq("id", token);
+  await persistAcceptedProfileDetailsFallback(
+    privilegedDb,
+    userId,
+    chosenName,
+    inv.role === "STAFF" ? parsedOnboarding.staffProfile?.phone : undefined
+  );
 
-  await privilegedDb.from("audit_logs").insert({
+  const { error: acceptUpdateErr } = await privilegedDb
+    .from("clinic_invitations")
+    .update({ status: "ACCEPTED" })
+    .eq("id", token);
+  if (acceptUpdateErr) {
+    throw new Error("Failed to mark invitation as accepted.");
+  }
+
+  const { error: auditErr } = await privilegedDb.from("audit_logs").insert({
     clinic_id: inv.clinic_id,
     user_id: userId,
     action: "MEMBER_INVITATION_ACCEPTED",
@@ -518,6 +822,9 @@ export async function acceptInvitation(
     entity_id: token,
     metadata: { role: inv.role, email: inv.email },
   });
+  if (auditErr) {
+    throw new Error("Failed to record invitation audit entry.");
+  }
 
   // Notify clinic owner
   try {

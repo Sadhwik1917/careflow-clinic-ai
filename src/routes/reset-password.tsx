@@ -7,7 +7,7 @@ import { AuthLayout, FormAlert, FormField, PasswordInput } from "@/components/ca
 import { LoadingState } from "@/components/careflow/feedback";
 import { Button } from "@/components/ui/button";
 import { supabase } from "@/integrations/supabase/client";
-import { authErrorMessage } from "@/lib/auth";
+import { authErrorMessage } from "@/lib/auth-errors";
 import { publicMeta } from "@/lib/public-meta";
 import { syncPatientAccountFn } from "@/lib/patient-registration.functions";
 

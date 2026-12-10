@@ -17,8 +17,11 @@ export const Route = createFileRoute("/_authenticated/workspace")({
   beforeLoad: async ({ context, search }) => {
     const access = await context.queryClient.ensureQueryData(accessQueryOptions(context.user.id, context.user.email ?? null));
     const list = availableWorkspaces(access);
-    // Auto-enter only when exactly one verified workspace exists; never pick between several.
-    if (!search.denied && list.length === 1 && list[0]) { setSelectedClinicId(list[0].clinicId); throw redirect({ to: dashboardForRole[list[0].role] }); }
+    // Auto-enter when exactly one verified workspace exists and the user wasn't denied for their own role
+    if (list.length === 1 && list[0] && (!search.denied || search.denied !== list[0].role)) {
+      setSelectedClinicId(list[0].clinicId);
+      throw redirect({ to: dashboardForRole[list[0].role] });
+    }
   },
   pendingComponent: AreaPending,
   errorComponent: AreaError,

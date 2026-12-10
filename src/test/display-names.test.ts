@@ -13,13 +13,33 @@ import { readDoctorNameMap, readAppointments } from "@/lib/appointments.server";
 
 type Client = SupabaseClient<Database>;
 
+interface MockQueryResult<T = unknown> {
+  data: T;
+  error: unknown;
+  count?: number;
+}
+
+interface MockQueryChain {
+  select: (cols?: string) => MockQueryChain;
+  eq: (col: string, val: unknown) => MockQueryChain;
+  in: (col: string, vals: unknown[]) => MockQueryChain;
+  or: (expr: string) => MockQueryChain;
+  order: () => MockQueryChain;
+  range: () => Promise<MockQueryResult>;
+  maybeSingle: () => Promise<MockQueryResult>;
+  single: () => Promise<MockQueryResult>;
+  update: (payload: unknown) => MockQueryChain;
+  insert: (payload: unknown) => MockQueryChain;
+  then: (resolve: (val: MockQueryResult) => unknown) => Promise<unknown>;
+}
+
 function createMockDb(options: {
   clinicId?: string;
-  rpcResult?: { data: any; error: any };
+  rpcResult?: { data: unknown; error: unknown };
   clinicMembers?: Array<{ user_id: string; clinic_id: string; role?: string; status?: string }>;
   doctorProfiles?: Array<{ id: string; user_id: string; clinic_id: string; specialization?: string; status?: string }>;
   profiles?: Array<{ id: string; display_name: string | null }>;
-  appointments?: Array<any>;
+  appointments?: Array<Record<string, unknown>>;
 } = {}) {
   const clinicId = options.clinicId || "clinic-1";
   const clinicMembers = options.clinicMembers || [
@@ -58,21 +78,21 @@ function createMockDb(options: {
   });
 
   const from = (table: string) => {
-    const filters: Record<string, any> = {};
+    const filters: Record<string, unknown> = {};
     let selectedCols = "*";
 
-    const chain: Record<string, any> = {
+    const chain: MockQueryChain = {
       select: vi.fn((cols = "*") => {
         selectedCols = cols;
         calls.push([`${table}.select`, [cols]]);
         return chain;
       }),
-      eq: vi.fn((col: string, val: any) => {
+      eq: vi.fn((col: string, val: unknown) => {
         filters[col] = val;
         calls.push([`${table}.eq`, [col, val]]);
         return chain;
       }),
-      in: vi.fn((col: string, vals: any[]) => {
+      in: vi.fn((col: string, vals: unknown[]) => {
         filters[`${col}_in`] = vals;
         calls.push([`${table}.in`, [col, vals]]);
         return chain;
@@ -101,8 +121,21 @@ function createMockDb(options: {
           const found = profiles.find((p) => p.id === filters["id"]);
           return { data: found ?? null, error: null };
         }
+        if (table === "clinic_members") {
+          const found = clinicMembers.find(
+            (m) =>
+              (!filters["clinic_id"] || m.clinic_id === filters["clinic_id"]) &&
+              (!filters["user_id"] || m.user_id === filters["user_id"])
+          );
+          return { data: found ?? null, error: null };
+        }
         if (table === "doctor_profiles") {
-          const found = doctorProfiles.find((d) => d.id === filters["id"]);
+          const found = doctorProfiles.find((d) =>
+            filters["id"]
+              ? d.id === filters["id"]
+              : (!filters["clinic_id"] || d.clinic_id === filters["clinic_id"]) &&
+                (!filters["user_id"] || d.user_id === filters["user_id"])
+          );
           return { data: found ?? null, error: null };
         }
         if (table === "clinics") {
@@ -114,19 +147,20 @@ function createMockDb(options: {
         calls.push([`${table}.single`, []]);
         return { data: null, error: null };
       }),
-      update: vi.fn((payload: any) => {
+      update: vi.fn((payload: unknown) => {
         calls.push([`${table}.update`, [payload]]);
         return chain;
       }),
-      insert: vi.fn((payload: any) => {
+      insert: vi.fn((payload: unknown) => {
         calls.push([`${table}.insert`, [payload]]);
         return chain;
       }),
-      then: (resolve: (val: any) => any) => {
+      then: (resolve: (val: MockQueryResult) => unknown) => {
         if (table === "profiles") {
           let rows = profiles;
-          if (filters["id_in"]) {
-            rows = profiles.filter((p) => filters["id_in"].includes(p.id));
+          const idIn = filters["id_in"];
+          if (Array.isArray(idIn)) {
+            rows = profiles.filter((p) => idIn.includes(p.id));
           }
           return Promise.resolve(resolve({ data: rows, error: null }));
         }
@@ -364,14 +398,28 @@ describe("Doctor and Staff Display Name Resolution", () => {
 
   describe("Doctor and Staff Invitation Acceptance Name Persistence", () => {
     it("persists onboarding displayName to profiles when accepting invitation via RPC", async () => {
-      const { db, calls } = createMockDb();
-      // Mock accept_clinic_invitation RPC returning success
-      (db.rpc as any).mockImplementation(async (fn: string) => {
+      const { db, calls } = createMockDb({
+        clinicMembers: [
+          { user_id: "new-doc-user-id", clinic_id: clinicId, role: "DOCTOR", status: "ACTIVE" },
+        ],
+        doctorProfiles: [
+          {
+            id: "doc-new-1",
+            user_id: "new-doc-user-id",
+            clinic_id: clinicId,
+            specialization: "General Practice",
+            status: "ACTIVE",
+          },
+        ],
+      });
+      // Mock atomic accept_clinic_invitation RPC returning success
+      const rpcMock = vi.fn(async (fn: string) => {
         if (fn === "accept_clinic_invitation") {
           return { data: { success: true, clinic_id: clinicId, role: "DOCTOR" }, error: null };
         }
         return { data: true, error: null };
       });
+      (db.rpc as unknown as ReturnType<typeof vi.fn>).mockImplementation(rpcMock);
 
       const res = await acceptInvitation(
         db,
@@ -393,10 +441,23 @@ describe("Doctor and Staff Display Name Resolution", () => {
       );
 
       expect(res.ok).toBe(true);
-      expect(calls).toContainEqual([
-        "profiles.update",
-        [{ display_name: "Dr. Newly Joined" }],
-      ]);
+      expect(rpcMock).toHaveBeenCalledWith("accept_clinic_invitation", {
+        p_invitation: "00000000-0000-0000-0000-000000000001",
+        p_display_name: "Dr. Newly Joined",
+        p_doctor_profile: {
+          displayName: "Dr. Newly Joined",
+          specialization: "Neurology",
+          department: "Neuro",
+          qualification: "MD",
+          experience_years: 5,
+          license_number: "LIC-1234",
+          consultation_fee: 500,
+          bio: null,
+        },
+        p_staff_profile: null,
+      });
+      // Atomic RPC path performs zero separate post-RPC profile or doctor table writes
+      expect(calls.filter(([c]) => c === "profiles.update" || c.startsWith("doctor_profiles."))).toHaveLength(0);
     });
   });
 });

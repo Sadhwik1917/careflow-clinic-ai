@@ -81,10 +81,12 @@ export const getInvitationPreview = createServerFn({ method: "POST" })
       const authHeader = request?.headers?.get("authorization");
       if (authHeader?.startsWith("Bearer ")) {
         const token = authHeader.replace("Bearer ", "");
-        const { supabase } = await import("@/integrations/supabase/client");
-        const { data: claimsData } = await supabase.auth.getClaims(token);
-        if (typeof claimsData?.claims?.email === "string") {
-          callerEmail = claimsData.claims.email;
+        if (token.split(".").length === 3) {
+          const { supabase } = await import("@/integrations/supabase/client");
+          const { data: claimsData, error: claimsError } = await supabase.auth.getClaims(token);
+          if (!claimsError && typeof claimsData?.claims?.email === "string") {
+            callerEmail = claimsData.claims.email;
+          }
         }
       }
     } catch {

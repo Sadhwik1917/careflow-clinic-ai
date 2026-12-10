@@ -5,7 +5,7 @@ import { AuthLayout, FormAlert } from "@/components/careflow/auth-ui";
 import { Button } from "@/components/ui/button";
 import { supabase } from "@/integrations/supabase/client";
 import { safeRedirect } from "@/lib/access";
-import { authErrorMessage } from "@/lib/auth";
+import { authErrorMessage } from "@/lib/auth-errors";
 import { publicMeta } from "@/lib/public-meta";
 import { toast } from "@/lib/toast";
 
@@ -86,7 +86,7 @@ function AuthConfirmPage() {
         try {
           const { data, error } = await supabase.auth.verifyOtp({
             token_hash: search.token_hash,
-            type: (search.type as any) || "signup",
+            type: (search.type as "signup" | "recovery" | "invite" | "magiclink" | "email_change" | "email") || "signup",
           });
           if (error) {
             setStatus("error");
@@ -138,7 +138,7 @@ function AuthConfirmPage() {
   useEffect(() => {
     if (status !== "success") return;
     const timer = setTimeout(() => {
-      void navigate({ to: returnUrl as any, replace: true });
+      void navigate({ to: returnUrl as unknown as never, replace: true });
     }, 1500);
     return () => clearTimeout(timer);
   }, [status, returnUrl, navigate]);

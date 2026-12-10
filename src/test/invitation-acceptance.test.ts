@@ -13,6 +13,9 @@ interface FakeDbOptions {
   operational?: boolean;
   existingMember?: Record<string, unknown> | null;
   existingDoctor?: Record<string, unknown> | null;
+  memberCheckError?: { message: string } | null;
+  doctorUpdateError?: { message: string } | null;
+  profileUpdateError?: { message: string } | null;
   rpcMock?: (fn: string, args?: unknown) => Promise<{ data: unknown; error: unknown }>;
 }
 
@@ -20,16 +23,21 @@ function fakeInvitationDb(options: FakeDbOptions = {}) {
   const calls: [string, unknown][] = [];
   const from = (table: string) => {
     const filters: Record<string, unknown> = {};
+    let isUpdate = false;
     const chain: Record<string, unknown> = {};
     for (const method of ["select", "update", "insert", "eq"]) {
       chain[method] = (...args: unknown[]) => {
         calls.push([`${table}.${method}`, args]);
+        if (method === "update") isUpdate = true;
         if (method === "eq") filters[String(args[0])] = args[1];
         return chain;
       };
     }
     chain["maybeSingle"] = async () => {
       if (table === "profiles") {
+        if (isUpdate && options.profileUpdateError) {
+          return { data: null, error: options.profileUpdateError };
+        }
         if (options.profileStatus === null) return { data: null, error: null };
         return { data: { status: options.profileStatus ?? "ACTIVE" }, error: null };
       }
@@ -51,9 +59,13 @@ function fakeInvitationDb(options: FakeDbOptions = {}) {
         return { data: { name: "Careflow Health", display_name: "Careflow Health Clinic" }, error: null };
       }
       if (table === "clinic_members") {
+        if (options.memberCheckError) return { data: null, error: options.memberCheckError };
         return { data: options.existingMember ?? null, error: null };
       }
       if (table === "doctor_profiles") {
+        if (isUpdate && options.doctorUpdateError) {
+          return { data: null, error: options.doctorUpdateError };
+        }
         return { data: options.existingDoctor ?? null, error: null };
       }
       return { data: null, error: null };
@@ -481,7 +493,12 @@ describe("Invitation Acceptance - Security & Authorization", () => {
     expect(result.ok).toBe(true);
     expect(result.clinicId).toBe(CLINIC_A_ID);
     expect(result.role).toBe("DOCTOR");
-    expect(rpcMock).toHaveBeenCalledWith("accept_clinic_invitation", { p_invitation: VALID_INVITATION_ID });
+    expect(rpcMock).toHaveBeenCalledWith("accept_clinic_invitation", {
+      p_invitation: VALID_INVITATION_ID,
+      p_display_name: null,
+      p_doctor_profile: null,
+      p_staff_profile: null,
+    });
   });
 
   it("handles structured expired response from RPC and rejects with clear message", async () => {
@@ -499,7 +516,12 @@ describe("Invitation Acceptance - Security & Authorization", () => {
     await expect(
       acceptInvitation(db, "user-123", "doctor@careflow.test", VALID_INVITATION_ID)
     ).rejects.toThrow("Invitation has expired.");
-    expect(rpcMock).toHaveBeenCalledWith("accept_clinic_invitation", { p_invitation: VALID_INVITATION_ID });
+    expect(rpcMock).toHaveBeenCalledWith("accept_clinic_invitation", {
+      p_invitation: VALID_INVITATION_ID,
+      p_display_name: null,
+      p_doctor_profile: null,
+      p_staff_profile: null,
+    });
   });
 
   it("consistently rejects retries of already-expired invitations with no membership side effects", async () => {
@@ -583,7 +605,7 @@ describe("Invitation Acceptance - Security & Authorization", () => {
     expect(result.ok).toBe(true);
     expect(calls).toContainEqual([
       "profiles.update",
-      [{ display_name: "Sita Sharma" }],
+      [{ display_name: "Sita Sharma", phone: "+919876543210" }],
     ]);
   });
 });
@@ -727,4 +749,215 @@ describe("Full Invitee Lifecycle & Token Preservation", () => {
     expect(notificationInserts.length).toBeLessThanOrEqual(1);
   });
 });
+
+describe("Atomic Invitation Acceptance & Onboarding (Batch 2.2)", () => {
+  const atomicRpcMock = (clinicId = CLINIC_A_ID, role: "DOCTOR" | "STAFF" = "DOCTOR") =>
+    vi.fn(async (fn: string) => {
+      if (fn === "accept_clinic_invitation") {
+        return { data: { success: true, clinic_id: clinicId, role }, error: null };
+      }
+      return { data: true, error: null };
+    });
+
+  it("passes full whitelisted doctor onboarding payload and display name atomically into RPC with zero post-RPC writes", async () => {
+    const rpcMock = atomicRpcMock(CLINIC_A_ID, "DOCTOR");
+    const { db, calls } = fakeInvitationDb({ rpcMock });
+
+    const result = await acceptInvitation(db, "user-doc-1", "doctor@careflow.test", VALID_INVITATION_ID, {
+      doctorProfile: {
+        displayName: "Dr. Meera Nair",
+        specialization: "Neurology",
+        department: "Neurosciences",
+        qualification: "MBBS, DM Neurology",
+        experience_years: 12,
+        license_number: "MCI-445566",
+        consultation_fee: 1800,
+        bio: "Movement disorder and headache specialist.",
+      },
+    });
+
+    expect(result).toEqual({ ok: true, clinicId: CLINIC_A_ID, role: "DOCTOR" });
+    expect(rpcMock).toHaveBeenCalledWith("accept_clinic_invitation", {
+      p_invitation: VALID_INVITATION_ID,
+      p_display_name: "Dr. Meera Nair",
+      p_doctor_profile: {
+        displayName: "Dr. Meera Nair",
+        specialization: "Neurology",
+        department: "Neurosciences",
+        qualification: "MBBS, DM Neurology",
+        experience_years: 12,
+        license_number: "MCI-445566",
+        consultation_fee: 1800,
+        bio: "Movement disorder and headache specialist.",
+      },
+      p_staff_profile: null,
+    });
+    // Verify strictly NO post-RPC table mutations remain
+    expect(calls.filter(([c]) => !c.startsWith("rpc."))).toHaveLength(0);
+  });
+
+  it("passes optional doctor fields as nulls and staff phone + display name atomically into RPC", async () => {
+    const docRpc = atomicRpcMock(CLINIC_A_ID, "DOCTOR");
+    const { db: docDb, calls: docCalls } = fakeInvitationDb({ rpcMock: docRpc });
+
+    const docRes = await acceptInvitation(docDb, "user-doc-2", "doctor@careflow.test", VALID_INVITATION_ID, {
+      doctorProfile: {
+        specialization: "Dermatology",
+        experience_years: 3,
+      },
+    });
+    expect(docRes).toEqual({ ok: true, clinicId: CLINIC_A_ID, role: "DOCTOR" });
+    expect(docRpc).toHaveBeenCalledWith("accept_clinic_invitation", {
+      p_invitation: VALID_INVITATION_ID,
+      p_display_name: null,
+      p_doctor_profile: {
+        specialization: "Dermatology",
+        department: null,
+        qualification: null,
+        experience_years: 3,
+        license_number: null,
+        consultation_fee: null,
+        bio: null,
+      },
+      p_staff_profile: null,
+    });
+    expect(docCalls.filter(([c]) => !c.startsWith("rpc."))).toHaveLength(0);
+
+    const staffRpc = atomicRpcMock(CLINIC_A_ID, "STAFF");
+    const { db: staffDb, calls: staffCalls } = fakeInvitationDb({ rpcMock: staffRpc });
+    const staffRes = await acceptInvitation(staffDb, "user-staff-1", "staff@careflow.test", VALID_INVITATION_ID, {
+      staffProfile: {
+        displayName: "Sita Sharma",
+        phone: "+919876543210",
+      },
+    });
+    expect(staffRes).toEqual({ ok: true, clinicId: CLINIC_A_ID, role: "STAFF" });
+    expect(staffRpc).toHaveBeenCalledWith("accept_clinic_invitation", {
+      p_invitation: VALID_INVITATION_ID,
+      p_display_name: "Sita Sharma",
+      p_doctor_profile: null,
+      p_staff_profile: {
+        displayName: "Sita Sharma",
+        phone: "+919876543210",
+      },
+    });
+    expect(staffCalls.filter(([c]) => !c.startsWith("rpc."))).toHaveLength(0);
+  });
+
+  it("rejects invalid experience_years instead of coercing bad numbers to 0", () => {
+    expect(
+      acceptInvitationSchema.safeParse({
+        token: VALID_INVITATION_ID,
+        doctorProfile: { specialization: "Cardiology", experience_years: -1 },
+      }).success
+    ).toBe(false);
+    expect(
+      acceptInvitationSchema.safeParse({
+        token: VALID_INVITATION_ID,
+        doctorProfile: { specialization: "Cardiology", experience_years: 3.5 },
+      }).success
+    ).toBe(false);
+    expect(
+      acceptInvitationSchema.safeParse({
+        token: VALID_INVITATION_ID,
+        doctorProfile: { specialization: "Cardiology", experience_years: "abc" },
+      }).success
+    ).toBe(false);
+  });
+
+  it("propagates atomic RPC rollback errors and forwards SQL business rejections without fallback writes", async () => {
+    const rpcFailure = vi.fn(async (fn: string) => {
+      if (fn === "accept_clinic_invitation") {
+        return { data: null, error: { code: "P0001", message: "Doctor profile details are not allowed for non-doctor invitations." } };
+      }
+      return { data: true, error: null };
+    });
+    const { db: errDb, calls: errCalls } = fakeInvitationDb({ rpcMock: rpcFailure });
+
+    await expect(
+      acceptInvitation(errDb, "user-staff-2", "staff@careflow.test", VALID_INVITATION_ID, {
+        doctorProfile: { specialization: "Cardiology", experience_years: 10 },
+      })
+    ).rejects.toThrow("Doctor profile details are not allowed for non-doctor invitations.");
+    expect(errCalls.filter(([c]) => !c.startsWith("rpc."))).toHaveLength(0);
+
+    // Structured false response (e.g. EXPIRED)
+    const replayRpcMock = vi.fn(async () => ({
+      data: { success: false, error: "This invitation has already been accepted." },
+      error: null,
+    }));
+    const { db: replayDb, calls: replayCalls } = fakeInvitationDb({ rpcMock: replayRpcMock });
+    await expect(
+      acceptInvitation(replayDb, "user-doc-4", "doctor@careflow.test", VALID_INVITATION_ID, {
+        doctorProfile: { specialization: "Pediatrics", experience_years: 4 },
+      })
+    ).rejects.toThrow("already been accepted");
+    expect(replayCalls.filter(([c]) => !c.startsWith("rpc."))).toHaveLength(0);
+  });
+
+  it("rejects doctor-only profile fields on fallback before any writes and protects OWNER membership", async () => {
+    const { db: fallbackStaffDb, calls: fallbackCalls } = fakeInvitationDb({
+      invitation: {
+        id: VALID_INVITATION_ID,
+        clinic_id: CLINIC_A_ID,
+        email: "staff@careflow.test",
+        role: "STAFF",
+        status: "PENDING",
+        expires_at: new Date(Date.now() + 86400000).toISOString(),
+      },
+    });
+
+    await expect(
+      acceptInvitation(fallbackStaffDb, "user-staff-2", "staff@careflow.test", VALID_INVITATION_ID, {
+        doctorProfile: { specialization: "Cardiology", experience_years: 10 },
+      })
+    ).rejects.toThrow("Doctor profile details are not allowed for non-doctor invitations.");
+    expect(fallbackCalls.filter(([c]) => c.startsWith("clinic_members."))).toHaveLength(0);
+    expect(fallbackCalls.filter(([c]) => c.startsWith("doctor_profiles."))).toHaveLength(0);
+
+    // Owner membership protection in fallback
+    const { db: ownerDb } = fakeInvitationDb({
+      existingMember: { id: "mem-owner", role: "OWNER", status: "ACTIVE" },
+    });
+    await expect(
+      acceptInvitation(ownerDb, "owner-1", "doctor@careflow.test", VALID_INVITATION_ID)
+    ).rejects.toThrow("Clinic owner membership cannot be modified through an invitation.");
+  });
+
+  it("discloses unmasked email from preview_clinic_invitation RPC only when callerEmail matches", async () => {
+    const rpcMock = vi.fn(async (fn: string) => {
+      if (fn === "preview_clinic_invitation") {
+        return {
+          data: [
+            {
+              invitation_id: VALID_INVITATION_ID,
+              clinic_name: "Careflow Health Clinic",
+              role: "DOCTOR",
+              email: null,
+              masked_email: "d***r@careflow.test",
+              status: "VALID",
+              expires_at: new Date(Date.now() + 86400000).toISOString(),
+            },
+          ],
+          error: null,
+        };
+      }
+      return { data: null, error: null };
+    });
+
+    const { db } = fakeInvitationDb({ rpcMock });
+    const anonPreview = await previewInvitation(db, VALID_INVITATION_ID);
+    expect(anonPreview.valid).toBe(true);
+    expect(anonPreview.email).toBeUndefined();
+    expect(anonPreview.maskedEmail).toBe("d***r@careflow.test");
+
+    const mismatchPreview = await previewInvitation(db, VALID_INVITATION_ID, "wrong@careflow.test");
+    expect(mismatchPreview.email).toBeUndefined();
+
+    const matchedPreview = await previewInvitation(db, VALID_INVITATION_ID, "Doctor@Careflow.Test ");
+    expect(matchedPreview.valid).toBe(true);
+    expect(matchedPreview.email).toBe("doctor@careflow.test");
+  });
+});
+
 

@@ -6,7 +6,7 @@ import { AuthLayout, FormAlert, FormField } from "@/components/careflow/auth-ui"
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { supabase } from "@/integrations/supabase/client";
-import { authErrorMessage } from "@/lib/auth";
+import { authErrorMessage } from "@/lib/auth-errors";
 import { publicMeta } from "@/lib/public-meta";
 
 export const Route = createFileRoute("/forgot-password")({

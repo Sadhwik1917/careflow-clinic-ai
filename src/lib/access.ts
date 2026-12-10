@@ -2,7 +2,7 @@ import { queryOptions } from "@tanstack/react-query";
 import { redirect } from "@tanstack/react-router";
 import { supabase } from "@/integrations/supabase/client";
 import type { Database } from "@/integrations/supabase/types";
-import type { AppRole } from "@/lib/navigation";
+import { roleForPath, type AppRole } from "@/lib/navigation";
 import { syncPatientAccountFn } from "./patient-registration.functions";
 
 type MemberRole = Database["public"]["Enums"]["member_role"];
@@ -95,6 +95,38 @@ export function safeRedirect(value: unknown): string | undefined {
 
 export function redirectSearch(search: Record<string, unknown>): { redirect?: string | undefined } {
   return { redirect: safeRedirect(search["redirect"]) };
+}
+
+/**
+ * Resolves the appropriate destination workspace when a user signs in.
+ * Validates any requested redirect against the user's actual authorized roles/workspaces.
+ * If redirect is not provided or requires a role the user does not possess (e.g. a Doctor
+ * landing on an Owner redirect), safely routes them to their authorized workspace.
+ */
+export function resolvePostLoginDestination(access: UserAccess, redirectUrl?: string | null): string {
+  const workspaces = availableWorkspaces(access);
+  const target = safeRedirect(redirectUrl);
+
+  if (target) {
+    const requiredRole = roleForPath(target);
+    // If target requires a specific role, verify caller has an active workspace for that role
+    if (requiredRole && workspaces.some((w) => w.role === requiredRole)) {
+      return target;
+    }
+    // If target is a neutral authorized sub-route (e.g. /select-clinic)
+    if (!requiredRole && target !== "/workspace") {
+      return target;
+    }
+  }
+
+  // Single verified workspace: automatically enter without picker
+  if (workspaces.length === 1 && workspaces[0]) {
+    setSelectedClinicId(workspaces[0].clinicId);
+    return dashboardForRole[workspaces[0].role];
+  }
+
+  // Multiple or zero workspaces: route to workspace picker cleanly
+  return "/workspace";
 }
 
 type GuardContext = { queryClient: import("@tanstack/react-query").QueryClient; user: { id: string; email?: string | null } };
