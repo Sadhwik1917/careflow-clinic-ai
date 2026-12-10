@@ -15,9 +15,11 @@
 export interface LineItemCalculationInput {
   id?: string | undefined;
   description: string;
-  quantity: number;
-  unit_price: number;
-  discount?: number | null | undefined;
+  quantity: number | string;
+  unit_price: number | string;
+  discount?: number | string | null | undefined;
+  is_free?: boolean | undefined;
+  isFree?: boolean | undefined;
 }
 
 export interface CalculatedLineItem {
@@ -29,6 +31,7 @@ export interface CalculatedLineItem {
   discount: number;
   total: number;
   is_missing_price: boolean;
+  is_free?: boolean | undefined;
 }
 
 export type DiscountType = "FIXED" | "PERCENTAGE";
@@ -36,8 +39,8 @@ export type DiscountType = "FIXED" | "PERCENTAGE";
 export interface InvoiceCalculationInput {
   items: LineItemCalculationInput[];
   discountType?: DiscountType | undefined;
-  discountValue?: number | undefined;
-  amountPaid?: number | undefined;
+  discountValue?: number | string | undefined;
+  amountPaid?: number | string | undefined;
 }
 
 export interface CalculatedInvoiceTotals {
@@ -75,8 +78,26 @@ export function formatINR(amount: number): string {
  * Calculates a single line item's gross, discount, and final line amount.
  */
 export function calculateLineItem(item: LineItemCalculationInput): CalculatedLineItem {
-  const unit_price = Math.max(0, roundCurrency(Number(item.unit_price) || 0));
-  const quantity = Math.max(0.01, roundCurrency(Number(item.quantity) || 1));
+  const legacyItem = item as { is_explicit_zero?: boolean; explicit_zero?: boolean };
+  const isExplicitFree = Boolean(
+    item.is_free ||
+    item.isFree ||
+    legacyItem.is_explicit_zero ||
+    legacyItem.explicit_zero
+  );
+
+  const rawUnitPrice = item.unit_price;
+  const isPriceUnset =
+    rawUnitPrice === "" ||
+    rawUnitPrice === null ||
+    rawUnitPrice === undefined ||
+    Number.isNaN(Number(rawUnitPrice));
+
+  const parsedUnitPrice = isPriceUnset ? 0 : Math.max(0, roundCurrency(Number(rawUnitPrice) || 0));
+  const unit_price = isExplicitFree ? 0 : parsedUnitPrice;
+
+  const parsedQty = item.quantity === "" ? 0 : Number(item.quantity);
+  const quantity = Math.max(0, roundCurrency(Number.isFinite(parsedQty) ? parsedQty : 0));
   const gross_amount = roundCurrency(unit_price * quantity);
 
   // Line discount is clamped so line total cannot be negative
@@ -84,9 +105,9 @@ export function calculateLineItem(item: LineItemCalculationInput): CalculatedLin
   const discount = Math.min(gross_amount, requestedDiscount);
   const total = roundCurrency(gross_amount - discount);
 
-  // Consider price missing if unit_price is 0 and description suggests a medication or billable service
+  // Consider price missing if it is a medication and has not been priced or explicitly marked free
   const isMedication = item.description.toLowerCase().startsWith("rx:") || item.description.toLowerCase().includes("medicine");
-  const is_missing_price = unit_price <= 0 && isMedication;
+  const is_missing_price = isMedication && !isExplicitFree && (isPriceUnset || unit_price <= 0);
 
   return {
     id: item.id,
@@ -97,6 +118,7 @@ export function calculateLineItem(item: LineItemCalculationInput): CalculatedLin
     discount,
     total,
     is_missing_price,
+    is_free: isExplicitFree,
   };
 }
 

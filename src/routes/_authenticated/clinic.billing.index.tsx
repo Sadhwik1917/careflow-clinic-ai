@@ -9,5 +9,5 @@ export const Route = createFileRoute("/_authenticated/clinic/billing/")({
 
 function Page() {
   const { membership } = Route.useRouteContext();
-  return <ClinicBillingPage clinicId={membership?.clinic_id ?? ""} />;
+  return <ClinicBillingPage clinicId={membership?.clinic_id ?? ""} role="OWNER" />;
 }

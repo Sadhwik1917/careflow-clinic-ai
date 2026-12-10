@@ -10,6 +10,7 @@ import {
   updateInvoiceBilling,
   recordInvoicePayment,
   createDirectInvoice,
+  listClinicInvoices,
 } from "@/lib/clinical.server";
 
 // Test UUIDs
@@ -22,6 +23,23 @@ const appointmentId = "66666666-6666-6666-6666-666666666666";
 const consultationId = "77777777-7777-7777-7777-777777777777";
 const prescriptionId = "88888888-8888-8888-8888-888888888888";
 const invoiceId = "99999999-9999-9999-9999-999999999999";
+
+type MockBillingRow = {
+  id?: string;
+  invoice_id?: string;
+  status?: string;
+  subtotal?: number;
+  total_amount?: number;
+  amount_due?: number;
+  description?: string;
+  unit_price?: number;
+  is_free?: boolean;
+  total?: number;
+  quantity?: number;
+  action?: string;
+  metadata?: Record<string, unknown>;
+  [key: string]: unknown;
+};
 
 function createMockBillingDb(options: {
   role?: "OWNER" | "STAFF" | "DOCTOR" | "PATIENT";
@@ -78,34 +96,39 @@ function createMockBillingDb(options: {
   ];
 
   const calls: [string, unknown[]][] = [];
-  const insertedRows: Record<string, any[]> = {};
-  const updatedRows: Record<string, any[]> = {};
+  const insertedRows: Record<string, MockBillingRow[]> = {};
+  const updatedRows: Record<string, MockBillingRow[]> = {};
 
   const from = (table: string) => {
-    let pendingInsert: any = null;
-    let pendingUpdate: any = null;
-    const filters: Record<string, any> = {};
+    let pendingInsert: { id?: string; invoice_id?: string; [key: string]: unknown } | Array<{ id?: string; invoice_id?: string; [key: string]: unknown }> | null = null;
+    let pendingUpdate: { [key: string]: unknown } | null = null;
+    const filters: Record<string, unknown> = {};
 
-    const chain: any = {};
+    const chain: {
+      single?: () => Promise<unknown>;
+      maybeSingle?: () => Promise<unknown>;
+      then?: (resolve: (val: unknown) => unknown) => void;
+      [key: string]: unknown;
+    } = {};
     for (const m of ["select", "insert", "update", "delete", "order", "eq", "neq", "in", "limit"]) {
-      chain[m] = (...args: any[]) => {
+      chain[m] = (...args: unknown[]) => {
         calls.push([`${table}.${m}`, args]);
         if (m === "eq") {
-          filters[args[0]] = args[1];
+          filters[args[0] as string] = args[1];
         }
         if (m === "insert") {
-          pendingInsert = args[0];
+          pendingInsert = args[0] as Record<string, unknown> | Record<string, unknown>[] | null;
           if (!insertedRows[table]) insertedRows[table] = [];
           if (Array.isArray(args[0])) {
             insertedRows[table].push(...args[0]);
           } else {
-            insertedRows[table].push(args[0]);
+            insertedRows[table].push(args[0] as MockBillingRow);
           }
         }
         if (m === "update") {
-          pendingUpdate = args[0];
+          pendingUpdate = args[0] as Record<string, unknown> | null;
           if (!updatedRows[table]) updatedRows[table] = [];
-          updatedRows[table].push(args[0]);
+          updatedRows[table].push(args[0] as MockBillingRow);
         }
         return chain;
       };
@@ -235,7 +258,7 @@ function createMockBillingDb(options: {
       return { data: null, error: null };
     };
 
-    chain.then = (resolve: any) => {
+    chain.then = (resolve: (val: unknown) => unknown) => {
       if (table === "profiles") {
         resolve({ data: [{ id: userId, platform_role: "USER", status: "ACTIVE" }], error: null });
         return;
@@ -294,7 +317,7 @@ function createMockBillingDb(options: {
     return chain;
   };
 
-  const rpc = vi.fn(async (procName: string, args: any) => {
+  const rpc = vi.fn(async (procName: string, args: { p_amount?: number; p_payment_method?: string; [key: string]: unknown }) => {
     calls.push([`rpc.${procName}`, [args]]);
     if (procName === "clinic_is_operational") {
       return { data: true, error: null };
@@ -347,7 +370,178 @@ function createMockBillingDb(options: {
     insertedRows,
     updatedRows,
     invoiceRow,
-  } as any;
+  } as unknown as Parameters<typeof saveOrCompleteDoctorConsultation>[0] & {
+    insertedRows: Record<string, MockBillingRow[]>;
+    updatedRows: Record<string, MockBillingRow[]>;
+    getItems: () => Array<{ description: string; is_free?: boolean; unit_price?: number; [key: string]: unknown }>;
+    getInvoice: () => Record<string, unknown>;
+  };
+}
+
+function createStatefulBillingDb(initialOptions: {
+  role?: "OWNER" | "STAFF";
+  initialStatus?: "DRAFT" | "ISSUED" | "PAID";
+  initialItems?: Array<{ id?: string; description: string; quantity: number; unit_price: number; total: number; invoice_id?: string; is_free?: boolean }>;
+  amountPaid?: number;
+}) {
+  let invoice = {
+    id: invoiceId,
+    clinic_id: clinicId,
+    patient_id: patientId,
+    appointment_id: appointmentId,
+    invoice_number: "INV-20261029-TEST",
+    status: initialOptions.initialStatus ?? "DRAFT",
+    subtotal: 500,
+    tax: 0,
+    discount: 0,
+    total_amount: 500,
+    amount_paid: initialOptions.amountPaid ?? 0,
+    amount_due: 500 - (initialOptions.amountPaid ?? 0),
+    issued_at: initialOptions.initialStatus === "ISSUED" ? "2026-10-29T10:00:00Z" : null,
+    created_by: userId,
+    created_at: "2026-10-29T09:00:00Z",
+    updated_at: "2026-10-29T09:00:00Z",
+  };
+
+  let items = initialOptions.initialItems ? [...initialOptions.initialItems] : [];
+  const auditLogs: Record<string, unknown>[] = [];
+  const payments: Record<string, unknown>[] = [];
+
+  const from = (table: string) => {
+    let pendingInsert: { id?: string; invoice_id?: string; [key: string]: unknown } | Array<{ id?: string; invoice_id?: string; [key: string]: unknown }> | null = null;
+    let pendingUpdate: { [key: string]: unknown } | null = null;
+    let pendingDelete = false;
+
+    const chain: Record<string, unknown> = {
+      select: () => chain,
+      order: () => chain,
+      limit: () => chain,
+      eq: (_col: string, _val: unknown) => chain,
+      neq: (_col: string, _val: unknown) => chain,
+      in: (_col: string, _vals: unknown[]) => chain,
+      delete: () => {
+        pendingDelete = true;
+        return chain;
+      },
+      insert: (rows: Record<string, unknown> | Record<string, unknown>[]) => {
+        pendingInsert = rows;
+        return chain;
+      },
+      update: (fields: Record<string, unknown>) => {
+        pendingUpdate = fields;
+        return chain;
+      },
+      single: async () => {
+        if (table === "invoices") {
+          if (pendingUpdate) {
+            invoice = { ...invoice, ...pendingUpdate };
+          }
+          return {
+            data: {
+              ...invoice,
+              patient: { id: patientId, patient_number: "P-1001", first_name: "Anita", last_name: "Sharma", phone: "9876543210" },
+              appointment: { id: appointmentId, scheduled_start: "2026-10-29T10:00:00Z", scheduled_end: "2026-10-29T10:30:00Z", appointment_type: "IN_PERSON" },
+            },
+            error: null,
+          };
+        }
+        return { data: null, error: null };
+      },
+      maybeSingle: async () => {
+        if (table === "profiles") return { data: { platform_role: "USER", status: "ACTIVE" }, error: null };
+        if (table === "clinic_members") return { data: { role: initialOptions.role ?? "STAFF", status: "ACTIVE" }, error: null };
+        if (table === "invoices") return { data: invoice, error: null };
+        return { data: null, error: null };
+      },
+      then: (resolve: (val: unknown) => unknown) => {
+        if (pendingDelete && table === "invoice_items") {
+          items = [];
+          resolve({ data: [], error: null });
+          return;
+        }
+        if (pendingInsert && table === "invoice_items") {
+          const toAdd = Array.isArray(pendingInsert) ? pendingInsert : [pendingInsert];
+          for (const item of toAdd) {
+            items.push({
+              ...item,
+              id: item.id || `item-${items.length + 1}`,
+              invoice_id: item.invoice_id || invoiceId,
+              description: typeof item["description"] === "string" ? item["description"] : "",
+              quantity: typeof item["quantity"] === "number" ? item["quantity"] : 0,
+              unit_price: typeof item["unit_price"] === "number" ? item["unit_price"] : 0,
+              total: typeof item["total"] === "number" ? item["total"] : 0,
+            });
+          }
+          resolve({ data: toAdd, error: null });
+          return;
+        }
+        if (pendingInsert && table === "audit_logs") {
+          if (Array.isArray(pendingInsert)) {
+            auditLogs.push(...pendingInsert);
+          } else {
+            auditLogs.push(pendingInsert);
+          }
+          resolve({ data: pendingInsert, error: null });
+          return;
+        }
+        if (table === "profiles") {
+          resolve({ data: [{ id: userId, platform_role: "USER", status: "ACTIVE" }], error: null });
+          return;
+        }
+        if (table === "clinic_members") {
+          resolve({
+            data: [
+              { clinic_id: clinicId, user_id: userId, role: initialOptions.role ?? "STAFF", status: "ACTIVE" },
+              { clinic_id: clinicId, user_id: staffUserId, role: initialOptions.role ?? "STAFF", status: "ACTIVE" },
+            ],
+            error: null,
+          });
+          return;
+        }
+        if (table === "invoices") {
+          resolve({
+            data: [
+              {
+                ...invoice,
+                patient: { id: patientId, patient_number: "P-1001", first_name: "Anita", last_name: "Sharma", phone: "9876543210" },
+                appointment: { id: appointmentId, scheduled_start: "2026-10-29T10:00:00Z", scheduled_end: "2026-10-29T10:30:00Z", appointment_type: "IN_PERSON" },
+              },
+            ],
+            error: null,
+          });
+          return;
+        }
+        if (table === "invoice_items") {
+          resolve({ data: [...items], error: null });
+          return;
+        }
+        if (table === "payments") {
+          resolve({ data: [...payments], error: null });
+          return;
+        }
+        resolve({ data: [], error: null });
+      },
+    };
+    return chain;
+  };
+
+  return {
+    from,
+    rpc: vi.fn(async (procName: string) => {
+      if (procName === "clinic_is_operational") {
+        return { data: true, error: null };
+      }
+      return { data: null, error: null };
+    }),
+    getItems: () => items,
+    getInvoice: () => invoice,
+    auditLogs,
+  } as unknown as Parameters<typeof saveOrCompleteDoctorConsultation>[0] & {
+    insertedRows: Record<string, MockBillingRow[]>;
+    updatedRows: Record<string, MockBillingRow[]>;
+    getItems: () => Array<{ description: string; is_free?: boolean; unit_price?: number; [key: string]: unknown }>;
+    getInvoice: () => Record<string, unknown>;
+  };
 }
 
 describe("CAREFLOW AI — Medicine Pricing, Calculations & Discounts", () => {
@@ -404,6 +598,34 @@ describe("CAREFLOW AI — Medicine Pricing, Calculations & Discounts", () => {
 
       expect(line.is_missing_price).toBe(true);
       expect(line.total).toBe(0);
+    });
+
+    it("handles empty string fields safely without NaN or incorrect calculations", () => {
+      const lineEmpty = calculateLineItem({
+        description: "New Item",
+        quantity: "",
+        unit_price: "",
+        discount: "",
+      });
+      expect(lineEmpty.quantity).toBe(0);
+      expect(lineEmpty.unit_price).toBe(0);
+      expect(lineEmpty.gross_amount).toBe(0);
+      expect(lineEmpty.discount).toBe(0);
+      expect(lineEmpty.total).toBe(0);
+      expect(Number.isNaN(lineEmpty.total)).toBe(false);
+
+      const invoiceTotals = calculateInvoiceTotals({
+        items: [
+          { description: "Item 1", quantity: "", unit_price: "" },
+          { description: "Item 2", quantity: 2, unit_price: 100, discount: "" },
+        ],
+        discountValue: "",
+      });
+      expect(invoiceTotals.subtotal).toBe(200);
+      expect(invoiceTotals.totalLineDiscounts).toBe(0);
+      expect(invoiceTotals.invoiceDiscount).toBe(0);
+      expect(invoiceTotals.totalAmount).toBe(200);
+      expect(Number.isNaN(invoiceTotals.totalAmount)).toBe(false);
     });
   });
 
@@ -523,7 +745,7 @@ describe("CAREFLOW AI — Medicine Pricing, Calculations & Discounts", () => {
       });
 
       expect(res.invoice).toBeDefined();
-      const insertedInvoices = db.insertedRows["invoices"];
+      const insertedInvoices = db.insertedRows["invoices"]!;
       expect(insertedInvoices).toBeDefined();
       const invoice = insertedInvoices[0]!;
 
@@ -535,7 +757,7 @@ describe("CAREFLOW AI — Medicine Pricing, Calculations & Discounts", () => {
       expect(invoice.total_amount).toBe(700);
 
       // Verify invoice items
-      const items = db.insertedRows["invoice_items"];
+      const items = db.insertedRows["invoice_items"]!;
       expect(items).toBeDefined();
       expect(items.length).toBe(3);
       expect(items[0]!.description).toBe("Doctor Consultation Fee");
@@ -616,7 +838,8 @@ describe("CAREFLOW AI — Medicine Pricing, Calculations & Discounts", () => {
       expect(db.insertedRows["audit_logs"]).toBeDefined();
       const audit = db.insertedRows["audit_logs"]![0]!;
       expect(audit.action).toBe("INVOICE_UPDATED");
-      expect(audit.metadata.finalized).toBe(true);
+      expect(audit.metadata).toBeDefined();
+      expect(audit.metadata?.["finalized"]).toBe(true);
     });
 
     it("rejects finalizing an invoice if any medicine price is missing or zero", async () => {
@@ -783,143 +1006,6 @@ describe("CAREFLOW AI — Medicine Pricing, Calculations & Discounts", () => {
   });
 
   describe("7. Finalize Bill Idempotency & Lifecycle Regressions", () => {
-    function createStatefulBillingDb(initialOptions: {
-      role?: "OWNER" | "STAFF";
-      initialStatus?: "DRAFT" | "ISSUED" | "PAID";
-      initialItems?: Array<{ id: string; description: string; quantity: number; unit_price: number; total: number; invoice_id?: string }>;
-      amountPaid?: number;
-    }) {
-      let invoice = {
-        id: invoiceId,
-        clinic_id: clinicId,
-        patient_id: patientId,
-        appointment_id: appointmentId,
-        invoice_number: "INV-20261029-TEST",
-        status: initialOptions.initialStatus ?? "DRAFT",
-        subtotal: 500,
-        tax: 0,
-        discount: 0,
-        total_amount: 500,
-        amount_paid: initialOptions.amountPaid ?? 0,
-        amount_due: 500 - (initialOptions.amountPaid ?? 0),
-        issued_at: initialOptions.initialStatus === "ISSUED" ? "2026-10-29T10:00:00Z" : null,
-        created_by: userId,
-        created_at: "2026-10-29T09:00:00Z",
-        updated_at: "2026-10-29T09:00:00Z",
-      };
-
-      let items = initialOptions.initialItems ? [...initialOptions.initialItems] : [];
-      const auditLogs: any[] = [];
-      const payments: any[] = [];
-
-      const from = (table: string) => {
-        let pendingInsert: any = null;
-        let pendingUpdate: any = null;
-        let pendingDelete = false;
-
-        const chain: any = {
-          select: () => chain,
-          order: () => chain,
-          limit: () => chain,
-          eq: (_col: string, _val: any) => chain,
-          delete: () => {
-            pendingDelete = true;
-            return chain;
-          },
-          insert: (rows: any) => {
-            pendingInsert = rows;
-            return chain;
-          },
-          update: (fields: any) => {
-            pendingUpdate = fields;
-            return chain;
-          },
-          single: async () => {
-            if (table === "invoices") {
-              if (pendingUpdate) {
-                invoice = { ...invoice, ...pendingUpdate };
-              }
-              return {
-                data: {
-                  ...invoice,
-                  patient: { id: patientId, patient_number: "P-1001", first_name: "Anita", last_name: "Sharma", phone: "9876543210" },
-                  appointment: { id: appointmentId, scheduled_start: "2026-10-29T10:00:00Z", scheduled_end: "2026-10-29T10:30:00Z", appointment_type: "IN_PERSON" },
-                },
-                error: null,
-              };
-            }
-            return { data: null, error: null };
-          },
-          maybeSingle: async () => {
-            if (table === "profiles") return { data: { platform_role: "USER", status: "ACTIVE" }, error: null };
-            if (table === "clinic_members") return { data: { role: initialOptions.role ?? "STAFF", status: "ACTIVE" }, error: null };
-            if (table === "invoices") return { data: invoice, error: null };
-            return { data: null, error: null };
-          },
-          then: (resolve: any) => {
-            if (pendingDelete && table === "invoice_items") {
-              items = [];
-              resolve({ data: [], error: null });
-              return;
-            }
-            if (pendingInsert && table === "invoice_items") {
-              const toAdd = Array.isArray(pendingInsert) ? pendingInsert : [pendingInsert];
-              for (const item of toAdd) {
-                items.push({
-                  id: item.id || `item-${items.length + 1}`,
-                  ...item,
-                });
-              }
-              resolve({ data: toAdd, error: null });
-              return;
-            }
-            if (pendingInsert && table === "audit_logs") {
-              auditLogs.push(pendingInsert);
-              resolve({ data: pendingInsert, error: null });
-              return;
-            }
-            if (table === "profiles") {
-              resolve({ data: [{ id: userId, platform_role: "USER", status: "ACTIVE" }], error: null });
-              return;
-            }
-            if (table === "clinic_members") {
-              resolve({
-                data: [
-                  { clinic_id: clinicId, user_id: userId, role: initialOptions.role ?? "STAFF", status: "ACTIVE" },
-                  { clinic_id: clinicId, user_id: staffUserId, role: initialOptions.role ?? "STAFF", status: "ACTIVE" },
-                ],
-                error: null,
-              });
-              return;
-            }
-            if (table === "invoice_items") {
-              resolve({ data: [...items], error: null });
-              return;
-            }
-            if (table === "payments") {
-              resolve({ data: [...payments], error: null });
-              return;
-            }
-            resolve({ data: [], error: null });
-          },
-        };
-        return chain;
-      };
-
-      return {
-        from,
-        rpc: vi.fn(async (procName: string) => {
-          if (procName === "clinic_is_operational") {
-            return { data: true, error: null };
-          }
-          return { data: null, error: null };
-        }),
-        getItems: () => items,
-        getInvoice: () => invoice,
-        auditLogs,
-      } as any;
-    }
-
     it("Mandatory Case: Repeated finalization leaves invoice item set, invoice ID, and totals unchanged", async () => {
       // 1. Consultation creates invoice with 1 consultation fee + 3 prescription items (some unpriced)
       const initialItems = [
@@ -937,7 +1023,7 @@ describe("CAREFLOW AI — Medicine Pricing, Calculations & Discounts", () => {
 
       // 2. Open invoice & verify initial draft state
       expect(db.getItems().length).toBe(4);
-      expect(db.getInvoice().status).toBe("DRAFT");
+      expect(db.getInvoice()["status"]).toBe("DRAFT");
 
       // 3. Enter prices for medicines & finalize the bill
       const pricedItems = [
@@ -981,27 +1067,27 @@ describe("CAREFLOW AI — Medicine Pricing, Calculations & Discounts", () => {
       expect(finalized2.amount_due).toBe(baselineTotal);
 
       // Verify consultation fee appears exactly once
-      const consultFees = finalized2.items.filter((it: any) =>
+      const consultFees = finalized2.items.filter((it: { description: string }) =>
         it.description.toLowerCase().includes("consultation fee")
       );
       expect(consultFees.length).toBe(1);
       expect(consultFees[0]?.unit_price).toBe(500);
 
       // Verify each intended prescription item appears exactly once with positive unit_price
-      const amoxItems = finalized2.items.filter((it: any) => it.description.includes("Amoxicillin"));
+      const amoxItems = finalized2.items.filter((it: { description: string }) => it.description.includes("Amoxicillin"));
       expect(amoxItems.length).toBe(1);
       expect(amoxItems[0]?.unit_price).toBe(18);
 
-      const paraItems = finalized2.items.filter((it: any) => it.description.includes("Paracetamol"));
+      const paraItems = finalized2.items.filter((it: { is_free?: boolean; description: string; unit_price?: number; [key: string]: unknown }) => it.description.includes("Paracetamol"));
       expect(paraItems.length).toBe(1);
       expect(paraItems[0]?.unit_price).toBe(4);
 
-      const cetiItems = finalized2.items.filter((it: any) => it.description.includes("Cetirizine"));
+      const cetiItems = finalized2.items.filter((it: { is_free?: boolean; description: string; unit_price?: number; [key: string]: unknown }) => it.description.includes("Cetirizine"));
       expect(cetiItems.length).toBe(1);
       expect(cetiItems[0]?.unit_price).toBe(8);
 
       // Verify no price-less items exist
-      const unpriced = finalized2.items.filter((it: any) => it.unit_price <= 0);
+      const unpriced = finalized2.items.filter((it: { is_free?: boolean; description: string; unit_price?: number; [key: string]: unknown }) => (it.unit_price ?? 0) <= 0);
       expect(unpriced.length).toBe(0);
 
       // Repeat finalization at least 3 more times (total 5 times)
@@ -1018,7 +1104,7 @@ describe("CAREFLOW AI — Medicine Pricing, Calculations & Discounts", () => {
         expect(repeatRes.total_amount).toBe(baselineTotal);
         expect(repeatRes.amount_due).toBe(baselineTotal);
         expect(repeatRes.status).toBe("ISSUED");
-        expect(repeatRes.items.filter((it: any) => it.unit_price <= 0).length).toBe(0);
+        expect(repeatRes.items.filter((it: { is_free?: boolean; description: string; unit_price?: number; [key: string]: unknown }) => (it.unit_price ?? 0) <= 0).length).toBe(0);
       }
     });
 
@@ -1146,6 +1232,379 @@ describe("CAREFLOW AI — Medicine Pricing, Calculations & Discounts", () => {
       });
       expect(mixedIncomplete.subtotal).toBe(500);
       expect(mixedIncomplete.hasMissingPrices).toBe(true); // Must NOT treat positive total as proof of completeness
+    });
+  });
+
+  describe("8. Genuinely Free Medicines (Unit Price ₹0) Support & Pricing Validation", () => {
+    it("Explicit ₹0 medicine price is accepted and marks is_missing_price as false", () => {
+      const freeMed = calculateLineItem({
+        description: "Rx: Oral Rehydration Salts (Free Sample)",
+        quantity: 5,
+        unit_price: 0,
+        is_free: true,
+      });
+
+      expect(freeMed.unit_price).toBe(0);
+      expect(freeMed.quantity).toBe(5);
+      expect(freeMed.gross_amount).toBe(0);
+      expect(freeMed.discount).toBe(0);
+      expect(freeMed.total).toBe(0);
+      expect(freeMed.is_missing_price).toBe(false);
+      expect(freeMed.is_free).toBe(true);
+    });
+
+    it("₹0 multiplied by any valid quantity remains ₹0", () => {
+      const quantities = [1, 2, 10, 50, 100, 250, 1000];
+
+      for (const qty of quantities) {
+        const line = calculateLineItem({
+          description: "Rx: Free Government Supply Medicine",
+          quantity: qty,
+          unit_price: 0,
+          is_free: true,
+        });
+
+        expect(line.gross_amount).toBe(0);
+        expect(line.total).toBe(0);
+        expect(line.discount).toBe(0);
+        expect(line.is_missing_price).toBe(false);
+      }
+    });
+
+    it("Missing medicine price blocks finalization while explicit ₹0 is accepted", async () => {
+      const db = createMockBillingDb({
+        role: "STAFF",
+        existingInvoice: true,
+        invoiceStatus: "DRAFT",
+      });
+
+      // 1. Missing / unpriced medicine price blocks finalization
+      await expect(
+        updateInvoiceBilling(db, staffUserId, clinicId, {
+          clinicId,
+          invoiceId,
+          items: [
+            { description: "Doctor Consultation Fee", quantity: 1, unit_price: 500 },
+            { description: "Rx: Paracetamol 650mg", quantity: 10, unit_price: 0 }, // Not marked free -> missing price!
+          ],
+          finalize: true,
+        })
+      ).rejects.toThrow("has a missing or zero price. A valid positive price is required before finalizing");
+
+      // 2. Explicit ₹0 medicine price is accepted and finalizes successfully
+      const finalized = await updateInvoiceBilling(db, staffUserId, clinicId, {
+        clinicId,
+        invoiceId,
+        items: [
+          { description: "Doctor Consultation Fee", quantity: 1, unit_price: 500 },
+          { description: "Rx: Paracetamol 650mg", quantity: 10, unit_price: 0, is_free: true },
+        ],
+        finalize: true,
+      });
+
+      expect(finalized.status).toBe("ISSUED");
+      expect(finalized.subtotal).toBe(500);
+      expect(finalized.total_amount).toBe(500);
+      expect(finalized.amount_due).toBe(500);
+
+      const persistedItems = db.insertedRows["invoice_items"];
+      expect(persistedItems).toBeDefined();
+      const freeItem = persistedItems!.find(
+        (it) => typeof it.description === "string" && it.description.includes("Paracetamol"),
+      );
+      expect(freeItem).toBeDefined();
+      if (!freeItem) throw new Error("Expected freeItem to be defined");
+      expect(freeItem.unit_price).toBe(0);
+      expect(freeItem.total).toBe(0);
+      expect(freeItem.quantity).toBe(10);
+    });
+
+    it("Mixed invoices containing free and paid medicines finalize correctly", async () => {
+      const db = createMockBillingDb({
+        role: "STAFF",
+        existingInvoice: true,
+        invoiceStatus: "DRAFT",
+      });
+
+      const updated = await updateInvoiceBilling(db, staffUserId, clinicId, {
+        clinicId,
+        invoiceId,
+        items: [
+          { description: "Doctor Consultation Fee", quantity: 1, unit_price: 500 },
+          { description: "Rx: Free Probiotic Sachets", quantity: 10, unit_price: 0, is_free: true },
+          { description: "Rx: Paid Amoxicillin 500mg", quantity: 15, unit_price: 20 }, // 300
+          { description: "Rx: Free Vitamin C Tablets", quantity: 30, unit_price: 0, is_free: true },
+        ],
+        finalize: true,
+      });
+
+      // 500 + 0 + 300 + 0 = 800
+      expect(updated.status).toBe("ISSUED");
+      expect(updated.subtotal).toBe(800);
+      expect(updated.discount).toBe(0);
+      expect(updated.total_amount).toBe(800);
+      expect(updated.amount_due).toBe(800);
+
+      const items = db.insertedRows["invoice_items"]!;
+      expect(items.length).toBe(4);
+      const probiotic = items.find((i: { description?: string }) => (i.description ?? "").includes("Probiotic"))!;
+      const amox = items.find((i: { description?: string }) => (i.description ?? "").includes("Amoxicillin"))!;
+      const vitamin = items.find((i: { description?: string }) => (i.description ?? "").includes("Vitamin C"))!;
+
+      expect(probiotic.unit_price).toBe(0);
+      expect(probiotic.total).toBe(0);
+      expect(probiotic.quantity).toBe(10);
+
+      expect(amox.unit_price).toBe(20);
+      expect(amox.total).toBe(300);
+      expect(amox.quantity).toBe(15);
+
+      expect(vitamin.unit_price).toBe(0);
+      expect(vitamin.total).toBe(0);
+      expect(vitamin.quantity).toBe(30);
+    });
+
+    it("Existing discount calculations remain correct with mixed free and paid medicines", () => {
+      // Line discount on paid med + invoice-level discount
+      const result = calculateInvoiceTotals({
+        items: [
+          { description: "Doctor Consultation Fee", quantity: 1, unit_price: 500 },
+          { description: "Rx: Free Medication", quantity: 10, unit_price: 0, is_free: true },
+          { description: "Rx: Paid Medication", quantity: 4, unit_price: 50, discount: 20 }, // Gross 200, discount 20 -> 180
+        ],
+        discountType: "FIXED",
+        discountValue: 80, // Invoice discount 80
+        amountPaid: 200,
+      });
+
+      // Gross: 500 + 0 + 200 = 700
+      // Line discount: 20
+      // Eligible for invoice discount: 700 - 20 = 680
+      // Invoice discount: 80
+      // Total discount: 20 + 80 = 100
+      // Total amount: 700 - 100 = 600
+      // Amount due: 600 - 200 = 400
+      expect(result.subtotal).toBe(700);
+      expect(result.totalLineDiscounts).toBe(20);
+      expect(result.invoiceDiscount).toBe(80);
+      expect(result.totalDiscount).toBe(100);
+      expect(result.totalAmount).toBe(600);
+      expect(result.amountPaid).toBe(200);
+      expect(result.amountDue).toBe(400);
+      expect(result.hasMissingPrices).toBe(false);
+
+      // Percentage discount test
+      const percentResult = calculateInvoiceTotals({
+        items: [
+          { description: "Doctor Consultation Fee", quantity: 1, unit_price: 500 },
+          { description: "Rx: Free Vaccine Dose", quantity: 1, unit_price: 0, is_free: true },
+          { description: "Rx: Paid Antibiotics", quantity: 5, unit_price: 100 }, // 500
+        ],
+        discountType: "PERCENTAGE",
+        discountValue: 10, // 10% on 1000 = 100
+      });
+
+      expect(percentResult.subtotal).toBe(1000);
+      expect(percentResult.invoiceDiscount).toBe(100);
+      expect(percentResult.totalAmount).toBe(900);
+      expect(percentResult.hasMissingPrices).toBe(false);
+    });
+
+    it("Server-side validation rejects genuinely missing prices even in mixed invoices", async () => {
+      const db = createMockBillingDb({
+        role: "STAFF",
+        existingInvoice: true,
+        invoiceStatus: "DRAFT",
+      });
+
+      // Mixed invoice with 1 free medicine, 1 paid medicine, BUT 1 genuinely missing medicine
+      await expect(
+        updateInvoiceBilling(db, staffUserId, clinicId, {
+          clinicId,
+          invoiceId,
+          items: [
+            { description: "Doctor Consultation Fee", quantity: 1, unit_price: 500 },
+            { description: "Rx: Genuinely Free Med", quantity: 2, unit_price: 0, is_free: true },
+            { description: "Rx: Paid Med", quantity: 1, unit_price: 150 },
+            { description: "Rx: Forgotten Price Med", quantity: 1, unit_price: 0 }, // Missing price!
+          ],
+          finalize: true,
+        })
+      ).rejects.toThrow("has a missing or zero price. A valid positive price is required before finalizing");
+    });
+
+    it("Direct invoice creation with free medicines finalizes to ISSUED status", async () => {
+      const db = createMockBillingDb({ role: "STAFF" });
+
+      const directInv = await createDirectInvoice(db, staffUserId, clinicId, {
+        clinicId,
+        patientId,
+        items: [
+          { description: "General OPD Consultation", quantity: 1, unit_price: 400 },
+          { description: "Rx: Free Sample Multivitamin", quantity: 10, unit_price: 0, is_free: true },
+        ],
+        finalize: true,
+      });
+
+      expect(directInv.status).toBe("ISSUED");
+      expect(directInv.subtotal).toBe(400);
+      expect(directInv.total_amount).toBe(400);
+      expect(directInv.amount_due).toBe(400);
+    });
+
+    it("Direct invoice creation with missing medicine price is rejected on finalization", async () => {
+      const db = createMockBillingDb({ role: "STAFF" });
+
+      await expect(
+        createDirectInvoice(db, staffUserId, clinicId, {
+          clinicId,
+          patientId,
+          items: [
+            { description: "General OPD Consultation", quantity: 1, unit_price: 400 },
+            { description: "Rx: Missing Price Drug", quantity: 5, unit_price: 0 },
+          ],
+          finalize: true,
+        })
+      ).rejects.toThrow("has a missing price. A valid unit price is required before finalizing");
+    });
+
+    it("Persistence round-trip: Explicit ₹0 is saved to database with is_free: true and survives fresh invoice retrieval", async () => {
+      const db = createStatefulBillingDb({
+        role: "STAFF",
+        initialStatus: "DRAFT",
+        initialItems: [
+          { id: "c-1", description: "Doctor Consultation Fee", quantity: 1, unit_price: 500, total: 500 },
+          { id: "m-1", description: "Rx: Unpriced Medicine", quantity: 10, unit_price: 0, total: 0 },
+        ],
+      });
+
+      // 1. Staff explicitly marks the medicine as free (₹0, is_free: true) and saves as DRAFT
+      await updateInvoiceBilling(db as unknown as Parameters<typeof updateInvoiceBilling>[0], staffUserId, clinicId, {
+        clinicId,
+        invoiceId,
+        items: [
+          { description: "Doctor Consultation Fee", quantity: 1, unit_price: 500 },
+          { description: "Rx: Free Polio Vaccine", quantity: 10, unit_price: 0, is_free: true },
+        ],
+        finalize: false,
+      });
+
+      // 2. Perform a fresh retrieval from the database (simulating page reload)
+      const freshInvoices = await listClinicInvoices(db as unknown as Parameters<typeof updateInvoiceBilling>[0], staffUserId, clinicId);
+      expect(freshInvoices.length).toBe(1);
+
+      const retrievedInv = freshInvoices[0]!;
+      expect(retrievedInv.id).toBe(invoiceId);
+      expect(retrievedInv.items.length).toBe(2);
+
+      const retrievedFreeItem = retrievedInv.items.find((i: { description?: string }) => (i.description ?? "").includes("Polio"))!;
+      expect(retrievedFreeItem).toBeDefined();
+      expect(retrievedFreeItem.unit_price).toBe(0);
+      expect(retrievedFreeItem.total).toBe(0);
+      expect(retrievedFreeItem.quantity).toBe(10);
+      expect(retrievedFreeItem.is_free).toBe(true);
+
+      // 3. Billing calculation on retrieved items must NOT consider the free item as missing price
+      const reCalculated = calculateInvoiceTotals({
+        items: retrievedInv.items,
+      });
+      expect(reCalculated.hasMissingPrices).toBe(false);
+
+      // 4. Staff can now finalize this retrieved draft without error
+      const finalized = await updateInvoiceBilling(db as unknown as Parameters<typeof updateInvoiceBilling>[0], staffUserId, clinicId, {
+        clinicId,
+        invoiceId,
+        items: retrievedInv.items,
+        finalize: true,
+      });
+      expect(finalized.status).toBe("ISSUED");
+      expect(finalized.total_amount).toBe(500);
+      expect(finalized.amount_due).toBe(500);
+    });
+
+    it("Historical invoice integrity: preserves existing draft missing prices vs finalized free items", () => {
+      // Draft invoice without is_free -> treated as unpriced/missing
+      const draftLine = calculateLineItem({
+        description: "Rx: Unpriced Drug",
+        quantity: 1,
+        unit_price: 0,
+        is_free: false,
+      });
+      expect(draftLine.is_missing_price).toBe(true);
+
+      // Historical finalized invoice or explicit free item -> treated as free
+      const freeLine = calculateLineItem({
+        description: "Rx: Free Drug",
+        quantity: 1,
+        unit_price: 0,
+        is_free: true,
+      });
+      expect(freeLine.is_missing_price).toBe(false);
+      expect(freeLine.unit_price).toBe(0);
+      expect(freeLine.total).toBe(0);
+    });
+
+    it("Fails closed on caller RLS failure during updateInvoiceBilling without admin bypass", async () => {
+      const rlsRejectingDb = {
+        rpc: async () => ({ data: true, error: null }),
+        from: (table: string) => {
+          let isUpdate = false;
+          const chain: Record<string, unknown> = {
+            select: () => chain,
+            update: () => {
+              isUpdate = true;
+              return chain;
+            },
+            delete: () => chain,
+            insert: () => chain,
+            eq: () => chain,
+            order: () => chain,
+            maybeSingle: async () => {
+              if (table === "profiles") return { data: { platform_role: "USER", status: "ACTIVE" }, error: null };
+              if (table === "clinic_members") return { data: { role: "STAFF", status: "ACTIVE" }, error: null };
+              return { data: null, error: null };
+            },
+            single: async () => {
+              if (table === "invoices" && !isUpdate) {
+                return {
+                  data: {
+                    id: invoiceId,
+                    clinic_id: clinicId,
+                    patient_id: patientId,
+                    appointment_id: appointmentId,
+                    invoice_number: "INV-001",
+                    status: "DRAFT",
+                    subtotal: 500,
+                    tax: 0,
+                    discount: 0,
+                    total_amount: 500,
+                    amount_paid: 0,
+                    amount_due: 500,
+                    patient: null,
+                    appointment: null,
+                  },
+                  error: null,
+                };
+              }
+              if (table === "invoices" && isUpdate) {
+                return { data: null, error: { code: "42501", message: "permission denied for table invoices" } };
+              }
+              return { data: null, error: null };
+            },
+            then: (resolve: (val: unknown) => void) => resolve({ data: [], error: null }),
+          };
+          return chain;
+        },
+      } as unknown as Parameters<typeof updateInvoiceBilling>[0];
+
+      await expect(
+        updateInvoiceBilling(rlsRejectingDb, staffUserId, clinicId, {
+          clinicId,
+          invoiceId,
+          items: [{ description: "Doctor Consultation Fee", quantity: 1, unit_price: 500 }],
+          finalize: true,
+        })
+      ).rejects.toThrow("permission denied for table invoices");
     });
   });
 });

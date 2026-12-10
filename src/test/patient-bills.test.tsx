@@ -36,12 +36,12 @@ const patientRecordBId = "66666666-6666-4666-8666-666666666666";
 const otherPatientRecordId = "77777777-7777-4777-8777-777777777777";
 
 function createMockBillingDb(options: {
-  patientRecords?: any[];
-  invoices?: any[];
-  invoiceItems?: any[];
-  payments?: any[];
+  patientRecords?: Array<{ id: string; clinic_id: string; [key: string]: unknown }>;
+  invoices?: Array<{ id: string; patient_id: string; clinic_id: string; [key: string]: unknown }>;
+  invoiceItems?: Array<{ id: string; invoice_id: string; [key: string]: unknown }>;
+  payments?: Array<{ id: string; patient_id: string; clinic_id: string; invoice_id?: string; [key: string]: unknown }>;
 } = {}) {
-  const db: any = {
+  const db: Record<string, unknown> = {
     from: vi.fn((table: string) => {
       if (table === "patients") {
         return {
@@ -52,14 +52,14 @@ function createMockBillingDb(options: {
                   const filtered = (options.patientRecords ?? [
                     { id: patientRecordAId, clinic_id: clinicAId, user_id: patientUserId },
                     { id: patientRecordBId, clinic_id: clinicBId, user_id: patientUserId },
-                  ]).filter((p) => p[field] === val && p[f2] === v2);
+                  ]).filter((p) => String(p[field]) === val && p[f2] === v2);
                   return Promise.resolve({ data: filtered, error: null });
                 }),
-                then: (resolve: any) => {
+                then: (resolve: (val: unknown) => unknown) => {
                   const filtered = (options.patientRecords ?? [
                     { id: patientRecordAId, clinic_id: clinicAId, user_id: patientUserId },
                     { id: patientRecordBId, clinic_id: clinicBId, user_id: patientUserId },
-                  ]).filter((p) => p[field] === val);
+                  ]).filter((p) => String(p[field]) === val);
                   return resolve({ data: filtered, error: null });
                 },
               };
@@ -74,16 +74,16 @@ function createMockBillingDb(options: {
           select: vi.fn(() => ({
             in: vi.fn((field: string, ids: string[]) => ({
               order: vi.fn(() => {
-                const chain: any = {
+                const chain: Record<string, unknown> = {
                   eq: vi.fn((f2: string, v2: string) => {
                     const filtered = (options.invoices ?? []).filter(
-                      (i) => ids.includes(i[field]) && i[f2] === v2
+                      (i) => ids.includes(String(i[field])) && i[f2] === v2
                     );
                     return Promise.resolve({ data: filtered, error: null });
                   }),
-                  then: (resolve: any) => {
+                  then: (resolve: (val: unknown) => unknown) => {
                     const filtered = (options.invoices ?? []).filter((i) =>
-                      ids.includes(i[field])
+                      ids.includes(String(i[field]))
                     );
                     return resolve({ data: filtered, error: null });
                   },
@@ -100,7 +100,7 @@ function createMockBillingDb(options: {
           select: vi.fn(() => ({
             in: vi.fn((field: string, ids: string[]) => {
               const filtered = (options.invoiceItems ?? []).filter((it) =>
-                ids.includes(it[field])
+                ids.includes(String(it[field]))
               );
               return Promise.resolve({ data: filtered, error: null });
             }),
@@ -112,18 +112,18 @@ function createMockBillingDb(options: {
         return {
           select: vi.fn(() => ({
             in: vi.fn((field: string, ids: string[]) => {
-              const chain: any = {
+              const chain: Record<string, unknown> = {
                 order: vi.fn(() => {
-                  const subChain: any = {
+                  const subChain: Record<string, unknown> = {
                     eq: vi.fn((f2: string, v2: string) => {
                       const filtered = (options.payments ?? []).filter(
-                        (p) => ids.includes(p[field]) && p[f2] === v2
+                        (p) => ids.includes(String(p[field])) && p[f2] === v2
                       );
                       return Promise.resolve({ data: filtered, error: null });
                     }),
-                    then: (resolve: any) => {
+                    then: (resolve: (val: unknown) => unknown) => {
                       const filtered = (options.payments ?? []).filter((p) =>
-                        ids.includes(p[field])
+                        ids.includes(String(p[field]))
                       );
                       return resolve({ data: filtered, error: null });
                     },
@@ -145,7 +145,7 @@ function createMockBillingDb(options: {
     }),
   };
 
-  return db;
+  return db as unknown as Parameters<typeof listPatientInvoices>[0] & { calls: Array<[string, unknown]> };
 }
 
 describe("Patient Billing — Server Ownership & Clinic Isolation", () => {
@@ -385,6 +385,7 @@ describe("Patient Bills View & Printable Receipt (Frontend UI)", () => {
           quantity: 1,
           unit_price: 600,
           total: 600,
+          is_free: false,
           created_at: "2026-10-25T10:00:00Z",
         },
         {
@@ -394,6 +395,7 @@ describe("Patient Bills View & Printable Receipt (Frontend UI)", () => {
           quantity: 2,
           unit_price: 200,
           total: 400,
+          is_free: false,
           created_at: "2026-10-25T10:00:00Z",
         },
       ],
@@ -451,6 +453,7 @@ describe("Patient Bills View & Printable Receipt (Frontend UI)", () => {
           quantity: 1,
           unit_price: 500,
           total: 500,
+          is_free: false,
           created_at: "2026-10-29T14:00:00Z",
         },
       ],
@@ -589,6 +592,58 @@ describe("Patient Bills View & Printable Receipt (Frontend UI)", () => {
       expect(screen.getByText("Consultation - Dr. Specialist")).toBeDefined();
       expect(screen.getByText("Rx: Paracetamol 650mg")).toBeDefined();
       expect(screen.getByText("Total Amount")).toBeDefined();
+    });
+  });
+
+  it("Patient portal displays free medicine correctly with Free badge and ₹0 (Free) price in breakdown", async () => {
+    const invoiceWithFreeMed: InvoiceWithDetails = {
+      ...mockInvoices[0]!,
+      id: "inv-patient-free-001",
+      invoice_number: "INV-FREE-2026",
+      status: "ISSUED",
+      items: [
+        {
+          id: "item-1",
+          invoice_id: "inv-patient-free-001",
+          description: "Consultation - Dr. Specialist",
+          quantity: 1,
+          unit_price: 500,
+          total: 500,
+          is_free: false,
+          created_at: "2026-10-15T09:00:00Z",
+        },
+        {
+          id: "item-2",
+          invoice_id: "inv-patient-free-001",
+          description: "Rx: Government Supply ORS",
+          quantity: 5,
+          unit_price: 0,
+          total: 0,
+          is_free: true,
+          created_at: "2026-10-15T09:00:00Z",
+        },
+      ],
+    };
+
+    qc.setQueryData(["patient-invoices", clinicAId], [invoiceWithFreeMed]);
+    qc.setQueryData(["patient-payments", clinicAId], []);
+
+    render(
+      <QueryClientProvider client={qc}>
+        <PatientBillsView clinicId={clinicAId} />
+      </QueryClientProvider>
+    );
+
+    const viewBreakdownBtns = screen.getAllByRole("button", { name: /View Breakdown/i });
+    fireEvent.click(viewBreakdownBtns[0]!);
+
+    await waitFor(() => {
+      expect(screen.getByText("Invoice Breakdown #INV-FREE-2026")).toBeDefined();
+      expect(screen.getByText("Rx: Government Supply ORS")).toBeDefined();
+      // Verifies 'Free' badge appears
+      expect(screen.getByText("Free")).toBeDefined();
+      // Verifies price shows '₹0 (Free)'
+      expect(screen.getByText("₹0 (Free)")).toBeDefined();
     });
   });
 

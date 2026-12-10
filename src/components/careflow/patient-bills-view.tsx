@@ -601,18 +601,41 @@ export function PatientBillsView({ clinicId }: PatientBillsViewProps) {
                     </thead>
                     <tbody className="divide-y divide-border">
                       {breakdownInvoice.items && breakdownInvoice.items.length > 0 ? (
-                        breakdownInvoice.items.map((it, idx) => (
-                          <tr key={it.id || idx}>
-                            <td className="py-2 px-3 font-medium text-foreground">{it.description}</td>
-                            <td className="py-2 px-3 text-center text-muted-foreground">{it.quantity}</td>
-                            <td className="py-2 px-3 text-right text-muted-foreground">
-                              {formatINR(Number(it.unit_price) || 0)}
-                            </td>
-                            <td className="py-2 px-3 text-right font-medium text-foreground">
-                              {formatINR(Number(it.total) || 0)}
-                            </td>
-                          </tr>
-                        ))
+                        breakdownInvoice.items.map((it, idx) => {
+                          const isMed =
+                            it.description.toLowerCase().startsWith("rx:") ||
+                            it.description.toLowerCase().includes("medicine");
+                          const isFree = Boolean(
+                            (it as { is_free?: boolean }).is_free ||
+                            (Number(it.unit_price) === 0 && isMed)
+                          );
+                          return (
+                            <tr key={it.id || idx}>
+                              <td className="py-2 px-3 font-medium text-foreground flex items-center gap-1.5">
+                                <span>{it.description}</span>
+                                {isFree && (
+                                  <Badge
+                                    variant="outline"
+                                    className="text-[9px] border-emerald-400 bg-emerald-50 text-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-300"
+                                  >
+                                    Free
+                                  </Badge>
+                                )}
+                              </td>
+                              <td className="py-2 px-3 text-center text-muted-foreground">{it.quantity}</td>
+                              <td className="py-2 px-3 text-right text-muted-foreground">
+                                {isFree ? (
+                                  <span className="text-emerald-600 font-semibold">₹0 (Free)</span>
+                                ) : (
+                                  formatINR(Number(it.unit_price) || 0)
+                                )}
+                              </td>
+                              <td className="py-2 px-3 text-right font-medium text-foreground">
+                                {formatINR(Number(it.total) || 0)}
+                              </td>
+                            </tr>
+                          );
+                        })
                       ) : (
                         <tr>
                           <td colSpan={4} className="py-3 text-center text-muted-foreground">
