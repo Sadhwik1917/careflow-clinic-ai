@@ -1,15 +1,17 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { PublicLayout } from "@/components/careflow/auth-ui";
 import { PageTitle } from "@/components/careflow/page-title";
-import { publicMeta } from "@/lib/public-meta";
+import { buildWebPageJsonLd, publicMeta } from "@/lib/public-meta";
+
+const PRIVACY_DESCRIPTION =
+  "CAREFLOW AI Privacy Policy — detailing clinic data handling, patient management security, role-based privacy, and Google Gmail OAuth integration.";
 
 export const Route = createFileRoute("/privacy")({
   head: () =>
-    publicMeta(
-      "Privacy Policy",
-      "CAREFLOW AI Privacy Policy — detailing clinic data handling, patient management security, role-based privacy, and Google Gmail OAuth integration.",
-      "/privacy"
-    ),
+    publicMeta("Privacy Policy", PRIVACY_DESCRIPTION, {
+      path: "/privacy",
+      jsonLd: buildWebPageJsonLd("Privacy Policy — CAREFLOW AI", PRIVACY_DESCRIPTION, "/privacy"),
+    }),
   component: PrivacyPolicyPage,
 });
 

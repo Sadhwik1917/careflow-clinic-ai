@@ -1,15 +1,17 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { PublicLayout } from "@/components/careflow/auth-ui";
 import { PageTitle } from "@/components/careflow/page-title";
-import { publicMeta } from "@/lib/public-meta";
+import { buildWebPageJsonLd, publicMeta } from "@/lib/public-meta";
+
+const TERMS_DESCRIPTION =
+  "CAREFLOW AI Terms of Service — service terms, clinic responsibilities, acceptable use, and account rules for our clinic operations platform.";
 
 export const Route = createFileRoute("/terms")({
   head: () =>
-    publicMeta(
-      "Terms of Service",
-      "CAREFLOW AI Terms of Service — service terms, clinic responsibilities, acceptable use, and account rules for our clinic operations platform.",
-      "/terms"
-    ),
+    publicMeta("Terms of Service", TERMS_DESCRIPTION, {
+      path: "/terms",
+      jsonLd: buildWebPageJsonLd("Terms of Service — CAREFLOW AI", TERMS_DESCRIPTION, "/terms"),
+    }),
   component: TermsOfServicePage,
 });
 

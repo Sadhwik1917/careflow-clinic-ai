@@ -3,14 +3,28 @@ import { CalendarDays, ClipboardList, ListOrdered, Receipt } from "lucide-react"
 import { AuthActions, PublicLayout } from "@/components/careflow/auth-ui";
 import { Button } from "@/components/ui/button";
 import { publicMeta } from "@/lib/public-meta";
+import { getPublicBaseUrl } from "@/lib/seo";
+
+const HOME_DESCRIPTION =
+  "CAREFLOW AI brings patients, appointments, queues, consultations and billing together in one calm clinic workspace.";
 
 export const Route = createFileRoute("/")({
-  head: () =>
-    publicMeta(
-      "Clinic management for modern practices",
-      "CAREFLOW AI brings patients, appointments, queues, consultations and billing together in one calm clinic workspace.",
-      "/"
-    ),
+  head: () => {
+    const baseUrl = getPublicBaseUrl();
+    return publicMeta("Clinic management for modern practices", HOME_DESCRIPTION, {
+      path: "/",
+      jsonLd: {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        name: "CAREFLOW AI",
+        applicationCategory: "HealthApplication",
+        operatingSystem: "Web",
+        url: `${baseUrl}/`,
+        description: HOME_DESCRIPTION,
+        image: `${baseUrl}/og-image.png`,
+      },
+    });
+  },
   component: Index,
 });
 

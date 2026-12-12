@@ -6,7 +6,8 @@ import {
   generateSitemapXml,
   CANONICAL_PUBLIC_ROUTES,
 } from "@/lib/seo";
-import { publicMeta } from "@/lib/public-meta";
+import { buildWebPageJsonLd, publicMeta, serializeJsonLd } from "@/lib/public-meta";
+import { pageMetadata } from "@/lib/navigation";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -19,8 +20,11 @@ describe("SEO Foundation & Metadata", () => {
     process.env = { ...originalEnv };
     delete process.env["APP_URL"];
     delete process.env["VITE_APP_URL"];
+    delete process.env["PUBLIC_SITE_URL"];
     delete process.env["SITE_URL"];
+    delete process.env["CF_PAGES_URL"];
     delete process.env["VERCEL_URL"];
+    delete process.env["VERCEL_ENV"];
     delete process.env["GOOGLE_SITE_VERIFICATION"];
     delete process.env["VITE_GOOGLE_SITE_VERIFICATION"];
   });
@@ -32,7 +36,7 @@ describe("SEO Foundation & Metadata", () => {
   describe("Base URL Resolution", () => {
     it("falls back to the production base URL and never localhost", () => {
       const url = getPublicBaseUrl();
-      expect(url).toBe("https://careflow-ai-ten.vercel.app");
+      expect(url).toBe("https://www.careflow-ai.app");
       expect(url).not.toContain("localhost");
       expect(url).not.toContain("127.0.0.1");
     });
@@ -52,7 +56,12 @@ describe("SEO Foundation & Metadata", () => {
       expect(getPublicBaseUrl()).toBe("https://site-url.careflow.app");
     });
 
-    it("handles VERCEL_URL properly with and without protocol", () => {
+    it("ignores VERCEL_URL in production and uses it only for non-production deployments", () => {
+      process.env["VERCEL_ENV"] = "production";
+      process.env["VERCEL_URL"] = "careflow-deploy-xyz.vercel.app";
+      expect(getPublicBaseUrl()).toBe("https://www.careflow-ai.app");
+
+      process.env["VERCEL_ENV"] = "preview";
       process.env["VERCEL_URL"] = "careflow-deploy-xyz.vercel.app";
       expect(getPublicBaseUrl()).toBe("https://careflow-deploy-xyz.vercel.app");
 
@@ -95,7 +104,7 @@ describe("SEO Foundation & Metadata", () => {
       expect(ogTitle?.["content"]).toBe("Clinic management for modern practices — CAREFLOW AI");
 
       const ogUrl = meta.find((m) => m["property"] === "og:url");
-      expect(ogUrl?.["content"]).toBe("https://careflow-ai-ten.vercel.app/");
+      expect(ogUrl?.["content"]).toBe("https://www.careflow-ai.app/");
 
       const ogSite = meta.find((m) => m["property"] === "og:site_name");
       expect(ogSite?.["content"]).toBe("CAREFLOW AI");
@@ -107,7 +116,7 @@ describe("SEO Foundation & Metadata", () => {
       expect(robots?.["content"]).toBe("index, follow");
 
       const canonicalLink = links.find((l) => l["rel"] === "canonical");
-      expect(canonicalLink?.["href"]).toBe("https://careflow-ai-ten.vercel.app/");
+      expect(canonicalLink?.["href"]).toBe("https://www.careflow-ai.app/");
     });
 
     it("handles canonical path for secondary public pages", () => {
@@ -118,10 +127,30 @@ describe("SEO Foundation & Metadata", () => {
       );
 
       const ogUrl = meta.find((m) => m["property"] === "og:url");
-      expect(ogUrl?.["content"]).toBe("https://careflow-ai-ten.vercel.app/about");
+      expect(ogUrl?.["content"]).toBe("https://www.careflow-ai.app/about");
 
       const canonicalLink = links.find((l) => l["rel"] === "canonical");
-      expect(canonicalLink?.["href"]).toBe("https://careflow-ai-ten.vercel.app/about");
+      expect(canonicalLink?.["href"]).toBe("https://www.careflow-ai.app/about");
+    });
+
+    it("applies noindex, follow for thin public pages with canonical link", () => {
+      const { meta, links } = publicMeta(
+        "Pricing",
+        "Subscription plans for CAREFLOW AI.",
+        { path: "/pricing", robots: "noindex, follow" }
+      );
+
+      const robots = meta.find((m) => m["name"] === "robots");
+      expect(robots?.["content"]).toBe("noindex, follow");
+
+      const canonicalLink = links.find((l) => l["rel"] === "canonical");
+      expect(canonicalLink?.["href"]).toBe("https://www.careflow-ai.app/pricing");
+    });
+
+    it("applies noindex, nofollow for authenticated role pages via pageMetadata", () => {
+      const { meta } = pageMetadata("Dashboard", "OWNER");
+      const robots = meta.find((m) => m["name"] === "robots");
+      expect(robots?.["content"]).toBe("noindex, nofollow");
     });
 
     it("applies noindex, nofollow for authentication and transient routes", () => {
@@ -138,43 +167,35 @@ describe("SEO Foundation & Metadata", () => {
   });
 
   describe("Robots.txt Rules", () => {
-    it("generates correct directives allowing public pages and disallowing private routes", () => {
-      const robots = generateRobotsTxt("https://careflow-ai-ten.vercel.app");
+    it("generates correct directives allowing public pages without blocking noindex HTML routes", () => {
+      const robots = generateRobotsTxt("https://www.careflow-ai.app");
 
       // Allows canonical public routes
       expect(robots).toContain("Allow: /");
       expect(robots).toContain("Allow: /about");
-      expect(robots).toContain("Allow: /contact");
-      expect(robots).toContain("Allow: /pricing");
       expect(robots).toContain("Allow: /privacy");
       expect(robots).toContain("Allow: /terms");
 
-      // Disallows authenticated workspaces
-      expect(robots).toContain("Disallow: /clinic/");
-      expect(robots).toContain("Disallow: /doctor/");
-      expect(robots).toContain("Disallow: /staff/");
-      expect(robots).toContain("Disallow: /admin/");
-      expect(robots).toContain("Disallow: /patient/");
-      expect(robots).toContain("Disallow: /workspace");
-      expect(robots).toContain("Disallow: /accept-invitation");
-      expect(robots).toContain("Disallow: /auth/");
+      // Disallows API endpoints only (HTML noindex routes remain crawlable so crawlers can read noindex)
       expect(robots).toContain("Disallow: /api/");
+      expect(robots).not.toContain("Disallow: /login");
+      expect(robots).not.toContain("Disallow: /clinic/");
 
       // Includes sitemap
-      expect(robots).toContain("Sitemap: https://careflow-ai-ten.vercel.app/sitemap.xml");
+      expect(robots).toContain("Sitemap: https://www.careflow-ai.app/sitemap.xml");
     });
 
     it("matches the static public/robots.txt file", () => {
       const filePath = path.resolve(process.cwd(), "public", "robots.txt");
       const diskContent = fs.readFileSync(filePath, "utf-8");
-      const generated = generateRobotsTxt("https://careflow-ai-ten.vercel.app");
+      const generated = generateRobotsTxt("https://www.careflow-ai.app");
       expect(normalizeToLf(diskContent).trim()).toBe(normalizeToLf(generated).trim());
     });
   });
 
   describe("Sitemap.xml Rules", () => {
-    it("generates valid XML with all canonical public routes and no private routes", () => {
-      const sitemap = generateSitemapXml("https://careflow-ai-ten.vercel.app");
+    it("generates valid XML with all canonical public routes and no private or thin routes", () => {
+      const sitemap = generateSitemapXml("https://www.careflow-ai.app");
 
       expect(sitemap).toContain('<?xml version="1.0" encoding="UTF-8"?>');
       expect(sitemap).toContain('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">');
@@ -182,14 +203,16 @@ describe("SEO Foundation & Metadata", () => {
       for (const route of CANONICAL_PUBLIC_ROUTES) {
         const expectedLoc =
           route.path === "/"
-            ? "https://careflow-ai-ten.vercel.app/"
-            : `https://careflow-ai-ten.vercel.app${route.path}`;
+            ? "https://www.careflow-ai.app/"
+            : `https://www.careflow-ai.app${route.path}`;
         expect(sitemap).toContain(`<loc>${expectedLoc}</loc>`);
         expect(sitemap).toContain(`<changefreq>${route.changefreq}</changefreq>`);
         expect(sitemap).toContain(`<priority>${route.priority.toFixed(1)}</priority>`);
       }
 
-      // Must exclude private/auth routes
+      // Must exclude private/auth and placeholder thin routes
+      expect(sitemap).not.toContain("/pricing");
+      expect(sitemap).not.toContain("/contact");
       expect(sitemap).not.toContain("/clinic");
       expect(sitemap).not.toContain("/doctor");
       expect(sitemap).not.toContain("/staff");
@@ -203,7 +226,7 @@ describe("SEO Foundation & Metadata", () => {
     it("matches the static public/sitemap.xml file", () => {
       const filePath = path.resolve(process.cwd(), "public", "sitemap.xml");
       const diskContent = fs.readFileSync(filePath, "utf-8");
-      const generated = generateSitemapXml("https://careflow-ai-ten.vercel.app");
+      const generated = generateSitemapXml("https://www.careflow-ai.app");
       expect(normalizeToLf(diskContent).trim()).toBe(normalizeToLf(generated).trim());
     });
   });
@@ -251,6 +274,63 @@ describe("SEO Foundation & Metadata", () => {
       expect(authUiContent).toContain("Privacy Policy");
       expect(authUiContent).toContain('to="/terms"');
       expect(authUiContent).toContain("Terms of Service");
+    });
+  });
+
+  describe("Social Preview Image & JSON-LD Structured Data", () => {
+    it("serves public/og-image.png and emits canonical Open Graph and Twitter image metadata", () => {
+      const ogImagePath = path.resolve(process.cwd(), "public", "og-image.png");
+      expect(fs.existsSync(ogImagePath)).toBe(true);
+
+      const { meta, links } = publicMeta(
+        "Clinic management for modern practices",
+        "CAREFLOW AI brings patients, appointments, queues, consultations and billing together.",
+        "/"
+      );
+
+      expect(meta.find((m) => m["property"] === "og:image")?.["content"]).toBe(
+        "https://www.careflow-ai.app/og-image.png"
+      );
+      expect(meta.find((m) => m["property"] === "og:image:width")?.["content"]).toBe("1200");
+      expect(meta.find((m) => m["property"] === "og:image:height")?.["content"]).toBe("630");
+      expect(meta.find((m) => m["property"] === "og:image:alt")?.["content"]).toContain("CAREFLOW AI");
+      expect(meta.find((m) => m["name"] === "twitter:image")?.["content"]).toBe(
+        "https://www.careflow-ai.app/og-image.png"
+      );
+      expect(meta.find((m) => m["name"] === "twitter:image:alt")?.["content"]).toContain("CAREFLOW AI");
+
+      const canonicalLinks = links.filter((l) => l["rel"] === "canonical");
+      expect(canonicalLinks).toHaveLength(1);
+    });
+
+    it("safely serializes JSON-LD and emits valid application/ld+json script entries", () => {
+      const serialized = serializeJsonLd({
+        "@context": "https://schema.org",
+        "@type": "WebPage",
+        name: "Test </script> & More",
+      });
+      expect(serialized).not.toContain("</script>");
+      expect(serialized).toContain("\\u003c/script\\u003e");
+      expect(JSON.parse(serialized)).toEqual({
+        "@context": "https://schema.org",
+        "@type": "WebPage",
+        name: "Test </script> & More",
+      });
+
+      const webPage = buildWebPageJsonLd("About CAREFLOW AI", "About description.", "/about");
+      expect(webPage["@type"]).toBe("WebPage");
+      expect(webPage["url"]).toBe("https://www.careflow-ai.app/about");
+
+      const result = publicMeta("About CAREFLOW AI", "About description.", {
+        path: "/about",
+        jsonLd: webPage,
+      }) as { scripts?: Array<{ type: string; children: string }> };
+
+      expect(result.scripts).toHaveLength(1);
+      expect(result.scripts?.[0]?.type).toBe("application/ld+json");
+      const parsed = JSON.parse(result.scripts?.[0]?.children ?? "{}");
+      expect(parsed["@context"]).toBe("https://schema.org");
+      expect(parsed["url"]).toBe("https://www.careflow-ai.app/about");
     });
   });
 });

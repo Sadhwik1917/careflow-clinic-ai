@@ -1,30 +1,16 @@
 # CAREFLOW AI Robots Directive
-# https://careflow-ai-ten.vercel.app/
+# https://www.careflow-ai.app/
 
 User-agent: *
 
 # Public canonical pages
 Allow: /
 Allow: /about
-Allow: /contact
-Allow: /pricing
 Allow: /privacy
 Allow: /terms
 
-# Private, authenticated workspaces and transient flows
-Disallow: /clinic/
-Disallow: /doctor/
-Disallow: /staff/
-Disallow: /admin/
-Disallow: /patient/
-Disallow: /workspace
-Disallow: /accept-invitation
-Disallow: /auth/
+# API endpoints (not HTML pages)
 Disallow: /api/
-Disallow: /login
-Disallow: /signup
-Disallow: /reset-password
-Disallow: /forgot-password
 
 # Sitemap
-Sitemap: https://careflow-ai-ten.vercel.app/sitemap.xml
+Sitemap: https://www.careflow-ai.app/sitemap.xml

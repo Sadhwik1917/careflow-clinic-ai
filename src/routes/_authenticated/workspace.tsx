@@ -13,7 +13,7 @@ const roles: AppRole[] = ["PLATFORM_ADMIN", "OWNER", "DOCTOR", "STAFF", "PATIENT
 
 export const Route = createFileRoute("/_authenticated/workspace")({
   validateSearch: (s: Record<string, unknown>): { denied?: AppRole | undefined } => ({ denied: roles.includes(s["denied"] as AppRole) ? (s["denied"] as AppRole) : undefined }),
-  head: () => ({ meta: [{ title: "Your workspaces — CAREFLOW AI" }, { name: "description", content: "Choose a CAREFLOW AI workspace." }, { property: "og:title", content: "Your workspaces — CAREFLOW AI" }, { property: "og:description", content: "Choose a CAREFLOW AI workspace." }, { property: "og:type", content: "website" }, { name: "twitter:card", content: "summary" }] }),
+  head: () => ({ meta: [{ title: "Your workspaces — CAREFLOW AI" }, { name: "description", content: "Choose a CAREFLOW AI workspace." }, { name: "robots", content: "noindex, nofollow" }, { property: "og:title", content: "Your workspaces — CAREFLOW AI" }, { property: "og:description", content: "Choose a CAREFLOW AI workspace." }, { property: "og:type", content: "website" }, { name: "twitter:card", content: "summary" }] }),
   beforeLoad: async ({ context, search }) => {
     const access = await context.queryClient.ensureQueryData(accessQueryOptions(context.user.id, context.user.email ?? null));
     const list = availableWorkspaces(access);

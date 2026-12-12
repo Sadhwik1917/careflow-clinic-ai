@@ -10,7 +10,7 @@ export const Route = createFileRoute("/pricing")({
     publicMeta(
       "Pricing",
       "Transparent subscription plans for CAREFLOW AI clinic operations, practice management, and patient coordination.",
-      "/pricing"
+      { path: "/pricing", robots: "noindex, follow" }
     ),
   component: () => <PublicLayout><PageTitle title="Pricing" description="Subscription plans for clinics of every size." /><div className="rounded-lg border bg-card"><EmptyState icon={CreditCard} title="Plans are not published yet" description="Subscription plans will appear here once they are available." /></div></PublicLayout>,
 });

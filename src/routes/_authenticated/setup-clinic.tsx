@@ -11,7 +11,7 @@ import { accessQueryOptions, setSelectedClinicId } from "@/lib/access";
 import { canStartFirstClinic, clinicSetupErrorMessage, validateClinicSetup, type ClinicSetupErrors, type ClinicSetupForm } from "@/lib/clinic-setup";
 
 export const Route = createFileRoute("/_authenticated/setup-clinic")({
-  head: () => ({ meta: [{ title: "Set up your clinic — CAREFLOW AI" }, { name: "description", content: "Create your first clinic on CAREFLOW AI." }, { property: "og:title", content: "Set up your clinic — CAREFLOW AI" }, { property: "og:description", content: "Create your first clinic on CAREFLOW AI." }, { property: "og:type", content: "website" }, { name: "twitter:card", content: "summary" }] }),
+  head: () => ({ meta: [{ title: "Set up your clinic — CAREFLOW AI" }, { name: "description", content: "Create your first clinic on CAREFLOW AI." }, { name: "robots", content: "noindex, nofollow" }, { property: "og:title", content: "Set up your clinic — CAREFLOW AI" }, { property: "og:description", content: "Create your first clinic on CAREFLOW AI." }, { property: "og:type", content: "website" }, { name: "twitter:card", content: "summary" }] }),
   beforeLoad: async ({ context }) => {
     const access = await context.queryClient.ensureQueryData(accessQueryOptions(context.user.id, context.user.email ?? null));
     if (!canStartFirstClinic(access)) throw redirect({ to: "/workspace" });

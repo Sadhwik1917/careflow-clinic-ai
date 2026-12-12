@@ -34,20 +34,6 @@ export const CANONICAL_PUBLIC_ROUTES: CanonicalRouteConfig[] = [
     priority: 0.8,
   },
   {
-    path: "/pricing",
-    title: "Pricing Plans",
-    description: "Transparent subscription plans for CAREFLOW AI clinic operations, practice management, and patient coordination.",
-    changefreq: "monthly",
-    priority: 0.8,
-  },
-  {
-    path: "/contact",
-    title: "Contact Us",
-    description: "Get in touch with the CAREFLOW AI team for clinic onboarding, support inquiries, or practice management questions.",
-    changefreq: "monthly",
-    priority: 0.8,
-  },
-  {
     path: "/privacy",
     title: "Privacy Policy",
     description: "CAREFLOW AI Privacy Policy — detailing clinic data handling, patient management security, role-based privacy, and Google Gmail OAuth integration.",
@@ -94,8 +80,13 @@ export function getPublicBaseUrl(): string {
     }
   }
 
-  // 3. Vercel deployment URL
-  if (typeof process !== "undefined" && process.env && process.env["VERCEL_URL"]) {
+  // 3. Non-production Vercel preview/development deployment URL
+  if (
+    typeof process !== "undefined" &&
+    process.env &&
+    process.env["VERCEL_ENV"] !== "production" &&
+    process.env["VERCEL_URL"]
+  ) {
     const vUrl = process.env["VERCEL_URL"].trim();
     if (vUrl) {
       return vUrl.startsWith("http://") || vUrl.startsWith("https://")
@@ -105,7 +96,7 @@ export function getPublicBaseUrl(): string {
   }
 
   // 4. Production default base URL
-  return "https://careflow-ai-ten.vercel.app";
+  return "https://www.careflow-ai.app";
 }
 
 /**
@@ -136,32 +127,18 @@ export function getGoogleSiteVerification(): string | undefined {
 export function generateRobotsTxt(baseUrl = getPublicBaseUrl()): string {
   const cleanBase = baseUrl.replace(/\/+$/, "");
   return `# CAREFLOW AI Robots Directive
-# https://careflow-ai-ten.vercel.app/
+# ${cleanBase}/
 
 User-agent: *
 
 # Public canonical pages
 Allow: /
 Allow: /about
-Allow: /contact
-Allow: /pricing
 Allow: /privacy
 Allow: /terms
 
-# Private, authenticated workspaces and transient flows
-Disallow: /clinic/
-Disallow: /doctor/
-Disallow: /staff/
-Disallow: /admin/
-Disallow: /patient/
-Disallow: /workspace
-Disallow: /accept-invitation
-Disallow: /auth/
+# API endpoints (not HTML pages)
 Disallow: /api/
-Disallow: /login
-Disallow: /signup
-Disallow: /reset-password
-Disallow: /forgot-password
 
 # Sitemap
 Sitemap: ${cleanBase}/sitemap.xml

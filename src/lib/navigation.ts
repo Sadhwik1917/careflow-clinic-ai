@@ -23,5 +23,5 @@ export function roleForPath(pathname: string): AppRole | null {
 export function pageMetadata(title: string, role: AppRole) {
   const name = `${title} · ${roleLabels[role]} — CAREFLOW AI`;
   const description = `CAREFLOW AI ${roleLabels[role].toLowerCase()} ${title.toLowerCase()} workspace.`;
-  return { meta: [{ title: name }, { name: "description", content: description }, { property: "og:title", content: name }, { property: "og:description", content: description }, { property: "og:type", content: "website" }, { name: "twitter:card", content: "summary_large_image" }] };
+  return { meta: [{ title: name }, { name: "description", content: description }, { name: "robots", content: "noindex, nofollow" }, { property: "og:title", content: name }, { property: "og:description", content: description }, { property: "og:type", content: "website" }, { name: "twitter:card", content: "summary_large_image" }] };
 }
